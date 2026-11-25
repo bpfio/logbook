@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (52)
+## 一、任务台账 (53)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-OPS-OOM512 | closed | ops | QNAP 生产环境 Cgroup OOM 根除、网络命名空间断裂自愈与 512MB 内存稳态加固 | HEAD | 根除 9 进程并发导致 256M 硬限制触发 OOM Killer 强杀 Python MCP 服务 (退出码 137) 引发 logbook-postgres 网络命名空间断裂与 5432 连不上死循环故障; 热重载 compose.yaml 生效 512MB; SSH MCP 14 工具与 SSE 8000 端口真机实测 100% 验证通过 (DEV-2026-11-25-01) |
 | L-MCP-ORDERBY | closed | feat | record_query 增设 order_by 排序参数并完善说明书 (最新在前契约与正序追溯) | 0d01fd3 | 贯彻用户裁决方案一+方案二组合拳: ① 在 record_query 工具描述中讲透默认天然最新在前 (ORDER BY event_date DESC, id DESC) 说明书契约，消除 Agent 因未明排序机制而盲猜脑补参数的冲动; ② 签名增设可选参数 order_by，宽容接受并归一化 id_desc/desc (最新在前) 与 id_asc/asc (正向追溯)，在彻底消灭 FastMCP extra_forbidden 报错的同时解锁历史正序追溯能力; ③ 增补专项单元测试与 SQL 排序断言，82 项门禁全绿 (DEV-2026-11-16-01) |
 | L-MCP-ROUTEA | closed | feat | Logbook MCP 人体工学与 Schema 贫血治理 (路线A): record_upsert 内联 6 大高频数据集 Payload 规范模板 + dataset_manage/message_action 宽容接受 project 参数消除 extra_forbidden | 1b2d26d | 贯彻用户裁决路线A，消灭 Agent 运行时认知摩擦与 extra_forbidden 试错往返: ① record_upsert 工具描述中完整内嵌 sys_task、sys_devlog、session_checkpoint、sys_finding、sys_waiting、sys_research 六大核心数据集的规范 Payload 结构模板 (必填/可选标注与开箱即用示例)，彻底消除 Schema 贫血引发的探测开销; ② 为 dataset_manage 与 message_action 签名增设可选参数 project: str | None = None，兼容 Agent 习惯性传递 project 的调用惯性，彻底终结 FastMCP extra_forbidden 报错; ③ 增补专项单元测试，81 项门禁全绿 (DEV-2026-11-15-01) |
 | L-OPT-081 | closed | feat | Logbook 0.8.1: 读写对称性补齐 (record_query 支持 id 检索)、record_upsert 局部补丁模式 (patch=True 脊梁保全与防丢字段)、主键更新解耦 doc_no 与 Schema 错误自解释引导 | d6f49ed | 彻底解决 Agent 使用四大痛点与外部评审 F-1~F-4 缺陷: ① record_query 增设严格正整数 id/id_list 过滤参数与 applied_filters 回显，消除 extra_forbidden，遇到非正整数严格 fail-closed 拦截 (F-3/F-4); ② record_upsert 引入 patch=True 局部更新，合并已有 payload 并通过 model_fields_set 严格保全 status/amount/currency/event_date 等强脊柱列原值，彻底消除任务状态被冲刷与静默丢字段风险 (F-1); ③ record_upsert 按主键 id 更新时允许省略 doc_no (自动沿用原单号)，新增时严格强制 doc_no 非空; ④ validate_payload_schema 校验报错提示可用必填项列表与 dataset_manage / logbook://schema/fields 自愈指引; ⑤ 单测重构为断言 update_sql 真实绑定参数 (F-2); 新增 6 项专项单测，门禁 79 项 100% 全绿 (DEV-2026-11-14-01) |
@@ -71,10 +72,11 @@
 
 ---
 
-## 二、发现台账 (43)
+## 二、发现台账 (44)
 
 | ID | 来源 | 级别 | 状态 | 处置 | 备注 |
 |---|---|---|---|---|---|
+| F-OPS-NETNS | ops | P1 | fixed | logbook-app OOM 退出重启后与 logbook-postgres 共享网络命名空间断裂导致 5432 Connection Refused | 协同编排重启双容器重建网络沙箱对齐 netns，并将 logbook-app 内存上限提升至 512MB 根除多 Agent 并发 OOM 隐患 (DEV-2026-11-25-01) |
 | F-MCP-ORDERBY | review | P2 | fixed | Agent 习惯性传 order_by='id_desc' 遭 FastMCP extra_forbidden 阻断 | 工具说明书未交代默认排序机制诱发脑补; 完善说明书并宽容支持 order_by 切换排序 (DEV-2026-11-16-01) |
 | F-MCP-ROUTEA | review | P2 | fixed | dataset_manage/message_action 缺失 project 参数导致习惯性传参被 FastMCP extra_forbidden 阻断 | FastMCP 全局 extra='forbid' 导致 Agent 传递 project 被拒; 增设可选 project 参数宽容容错 (DEV-2026-11-15-01) |
 | F-OPT81-12 | review | P2 | fixed | id 入参采用 StrictInt 强类型声明，彻底阻断 Pydantic 宽松模式将 bool 强转为 1 | FastMCP 入口层与 DataRecord 统一声明 StrictInt，杜绝布尔型隐式强转篡改 1 号单据 (DEV-2026-11-14-01) |
@@ -125,6 +127,28 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-11-25-01] Logbook 生产环境 OOM 自愈、网络命名空间对齐与双通道验证 — ✅ 闭环
+
+贯彻用户裁决批准方案，根除多 Agent 并发引发的容器 OOM 强杀与网络命名空间断裂故障，双通道全链路实测验证通过：
+
+1. **结构化四要素复盘 (SSOT)**:
+   - **故障/需求背景 (Problem)**:
+     - 客户端 Agent 尝试调用 Logbook MCP（`sysadmin@192.168.1.68:22`）报错 `Connection refused`；
+     - 排查宿主机 QNAP TS-453D 发现 `logbook-app` 陷入无限循环重启（`RestartCount: 31+`），日志显示 `database migration failed after 60 attempts: [Errno 111] Connect call failed ('127.0.0.1', 5432)`。
+   - **机理与根因 (Root Cause)**:
+     - **内核 OOM 强杀**: 崩溃现场同时驻留了 9 个 Python 进程（1 个 SSH 服务主进程 + 8 个 MCP 连接子进程），物理内存叠加突破 400MB，击穿原配置的 256MB 硬限制，遭 Linux 内核 Cgroup OOM Killer 强杀；
+     - **Netns 断裂**: `logbook-postgres` 采用 `network_mode: service:logbook-app`。当 `logbook-app` 退出并被 Docker 重启后被分配了全新网络命名空间，而未重启的 `logbook-postgres` 仍留在已失效的旧网络命名空间中，导致两者网络隔离，App 无法连接 PG 5432 端口并反复崩溃。
+   - **解决方案 (Solution)**:
+     - **配额扩容**: 修改 QNAP 生产环境 `compose.yaml`，将 `logbook-app` 内存限制由 `256M` 提升至 `512M`，彻底根除多 Agent 并发下的爆仓风险；
+     - **编排原子重启**: 执行 `docker compose down && docker compose up -d` 重新构建网络沙箱，双容器重新对齐绑定到同一网络命名空间；
+     - **双通道验证**: 全面验证 SSH Stdio（Port 22）与 SSE HTTP（Port 8000）端点，并对齐 ZCode 本机配置。
+   - **验证证据 (Evidence)**:
+     - 双容器常驻稳态：`logbook-app` 占用 92.8MB / 512MB (18%)，`logbook-postgres` 占用 31.1MB / 128MB (24%)；
+     - SSH MCP 14 工具清单与 `logbook_brief` 业务调用 100% 成功；
+     - SSE HTTP 端点握手与工具枚举 100% 成功。
 
 ---
 
