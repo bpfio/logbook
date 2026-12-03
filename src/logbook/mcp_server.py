@@ -1442,6 +1442,7 @@ async def record_upsert(
     id: StrictInt | None = None,
     with_embedding: bool = False,
     patch: bool = False,
+    allow_cross_project: bool = False,
 ) -> dict:
     """写入或更新通用业务/事实单据记录 (Strong Spine + Flexible Ribs)。
 
@@ -1532,7 +1533,7 @@ async def record_upsert(
        }
        推荐脊柱参数: status='recorded', with_embedding=True
     """
-    proj = await validate_and_negotiate_project(project, is_write=True)
+    proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=allow_cross_project)
 
     if id is None and (doc_no is None or not str(doc_no).strip()):
         return tool_error("INVALID_ARGUMENT", "新增事实单据必须提供 doc_no 单据号！", tool="record_upsert")
@@ -1997,6 +1998,7 @@ async def records_bulk_upsert(
     dataset_code: str | None = None,
     batch_id: str | None = None,
     with_embedding: bool = False,
+    allow_cross_project: bool = False,
 ) -> dict:
     """原子批量写入或更新事实单据记录 (单事务批量落盘，彻底消除单条 5000 次网络 RTT 往返开销)。
 
@@ -2009,7 +2011,7 @@ async def records_bulk_upsert(
     最佳实践注记: 若传入自定义 batch_id 并计划与 tasks 表关联，请确保预先通过 batch_upsert 建立批次主键，避免 tasks.batch_id 产生外键约束阻断或形成孤儿批次。
     """
     try:
-        proj = await validate_and_negotiate_project(project, is_write=True)
+        proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=allow_cross_project)
     except ProjectNegotiationError as e:
         return e.to_dict()
 

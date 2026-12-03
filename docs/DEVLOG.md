@@ -9,7 +9,7 @@
 
 ---
 
-## 一、任务台账 (78)
+## 一、任务台账 (79)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
@@ -23,6 +23,7 @@
 | L-CHUNK-REHEARSAL | closed | verify | 全量切片在生产数据副本上彩排: 12,468 片写入 + 幂等重跑 | 本次提交 | 备份库副本实测: 首跑 72 秒 inserted 12,466/updated 2, 重跑 79 秒 inserted 0/updated 12,468; 父单 5,057 未变, 孤儿 0, 重复 doc_no 0, 12,468 片全部带 validity; 结论: 写库路径与幂等已验证, 生产变量主要是磁盘/CPU, 耗时大头是向量化 (DEV-2026-12-03-24) |
 | L-EMBED-RESUME | closed | fix | 修复向量化断点续跑会永久跳过失败记录 | 本次提交 | `--resume` 原先从 checkpoint 的 last_id 之后开始, 某批失败记录 (embedding 仍为 NULL) 因 id 已越过而永不重试; 改为非 reembed 模式下 after_id 归零, 依赖 `embedding IS NULL` 过滤自然补跑; 打桩实测: 300 片 5 片失败 → resume 后 after_id=0, NULL 数持续下降 (12166→11871→11289) (DEV-2026-12-03-25) |
 | L-ROLLBACK-FIX | closed | fix | 回滚安全网修复: cancel 真正下线 + 分批更新规避超时 | 本次提交 | 实测发现 `--mode cancel` 仅改 status, 检索默认不筛状态, 取消后的切片照常返回 (假回滚); 改为检索默认排除 cancelled, 显式 status=['cancelled'] 才可见; 另: 12,468 行一次性 UPDATE 耗时 28s (HNSW 索引维护), 超 20s 命令超时, 改为每批 2000 行 (~4s/批), 实测 31.6s 完成; 新增集成用例 (DEV-2026-12-03-26) |
+| L-XPROJ-PARAM | closed | fix | 补 `allow_cross_project` 参数, 终结错误提示的死胡同 | 本次提交 | 越权拦截提示让用户 "显式传入 allow_cross_project=True", 但 record_upsert/records_bulk_upsert 签名没有该参数, 传了反而 extra_forbidden; 两工具补参数并透传 (缺省 False 行为不变); 顺带用该通道完成写侧不变量实测: 伪向量模式下 `with_embedding=true` 写入后 embedding 仍为 NULL, 证明"写侧只落 spark_maas" (DEV-2026-12-03-27) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
 | L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |
@@ -109,6 +110,7 @@
 | F-MINSCORE-DIM | 端到端探针 | P1 | fixed | `min_score`(余弦语义) 被套用到全文归一化分, 文号精确命中仅 0.17 而被 0.40 筛空; 嵌入不可用时更严重——默认 0.40 会把全文结果**全部**筛空, 检索彻底失效 | 融合通道: 命中 fulltext 的记录豁免阈值, 纯向量仍按余弦过滤; legacy 全文分支: 向量通道不可用 (query_vector 为空或库内无向量) 时整体豁免阈值。test_records 用例 6 同步改为新契约 (DEV-2026-12-03-23) |
 | F-CHUNK-PRE | 金标预验 | P3 | verified | 稀释型失败 (#2/#10/#13) 是否真能被切片修复, 切前无从判断 | 离线跑切片逻辑: 财税〔2019〕13号 2 片且关键句"月销售额…免征增值税"落在 #A001(766 字); 征管法 17 片且"滞纳金"落在 #A006/#A008/#A009 → 粒度足够聚合到可检片段 (DEV-2026-12-03-24) |
 | F-ROLLBACK-FAKE | 回滚演练 | P1 | fixed | `rollback_chunks --mode cancel` 只改 status, `record_search` 默认不按状态过滤 → 取消后检索仍返回, 回滚形同虚设 | 检索默认排除 cancelled (legacy/fused/browse 三处), 显式 status 可查; 集成用例覆盖; 批量 UPDATE 规避 HNSW 维护导致的 28s 超时 (DEV-2026-12-03-26) |
+| F-HINT-DEADEND | 端到端探针 | P2 | fixed | 跨项目拦截提示要求传 `allow_cross_project=True`, 但 record_upsert/records_bulk_upsert 无此参数, 照做反而 extra_forbidden | 两工具补参数并透传; 实测跨项目写入成功, 且伪向量模式下 embedding 仍为 NULL (写侧不变量成立) (DEV-2026-12-03-27) |
 | F-OPS-NETNS | ops | P1 | fixed | logbook-app OOM 退出重启后与 logbook-postgres 共享网络命名空间断裂导致 5432 Connection Refused | 协同编排重启双容器重建网络沙箱对齐 netns，并将 logbook-app 内存上限提升至 512MB 根除多 Agent 并发 OOM 隐患 (DEV-2026-11-25-01) |
 | F-MCP-ORDERBY | review | P2 | fixed | Agent 习惯性传 order_by='id_desc' 遭 FastMCP extra_forbidden 阻断 | 工具说明书未交代默认排序机制诱发脑补; 完善说明书并宽容支持 order_by 切换排序 (DEV-2026-11-16-01) |
 | F-MCP-ROUTEA | review | P2 | fixed | dataset_manage/message_action 缺失 project 参数导致习惯性传参被 FastMCP extra_forbidden 阻断 | FastMCP 全局 extra='forbid' 导致 Agent 传递 project 被拒; 增设可选 project 参数宽容容错 (DEV-2026-11-15-01) |
