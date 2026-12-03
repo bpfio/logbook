@@ -94,6 +94,18 @@ logbook eval --dataset tax_regulation --candidates 50 --search-mode hybrid   # �
 `hybrid` 若在 20 条金标上优于 `legacy`（recall@5 提升且 MRR 不降），再把 MCP 层默认值切换为 hybrid；
 否则保留 legacy 作为默认，hybrid 由调用方显式开启。
 
+### 3.1 环境变量清单（全部只放 NAS `.env`，不入仓、不入日志）
+
+| 变量 | 缺省 | 说明 |
+|---|---|---|
+| `EMBEDDING_TIMEOUT` | 12 | 星火嵌入超时（实测 4~9s，低于 6 会被误判为失败） |
+| `SPARK_API_KEY` | — | 星火嵌入密钥（生产必需） |
+| `RERANK_API_KEY` | — | 精排密钥；**轮换后再写入**，未配置时 `rerank=true` 自动降级保留原序 |
+| `RERANK_MODEL` | `xop3qwen8breranker` | 精排模型 |
+| `LOGBOOK_VALIDITY_PENALTY` | 0.85 | 已废止/失效法规降权系数 |
+| `LOGBOOK_AUTHORITY_PENALTY` | 0.95 | 政策指引/公报汇编降权系数（`effect_level=other`） |
+| `LOGBOOK_HYBRID_FULLTEXT_WEIGHT` | 0.5 | 混合检索中全文通道权重 |
+
 ### 4. 回滚
 
 ```bash
