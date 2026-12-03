@@ -91,6 +91,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
   - 768 维 HNSW 余弦召回，`min_score` 缺省 0.40；`status` 支持数组。
   - `search_mode`：`legacy`（缺省，向量优先、零命中才降级全文）/`hybrid`（向量+全文 RRF 融合）/`semantic`/`fulltext`；响应回显 `search_mode` 与 `embedding_source`。
   - `rerank=true` 启用精排（需 `RERANK_API_KEY`），最终分为 `0.4*原分 + 0.6*精排分`；失败静默保留原序。
+  - `aggregate_parent=true`：条款数据集按 `payload.parent_doc_no` 聚合到父法规，保留最高分片段并回显 `matched_chunks`/`chunk_doc_nos`；内部会先把候选池放大到 `limit*3`（上限 200）再截断。
   - 大文本数据集建议用 `fields` 投影，别把整段法规全文拉回客户端。
 - 数据集字段契约不要猜：用 `dataset_manage(action="query", code=...)` 或资源 `logbook://schema/fields`。
 

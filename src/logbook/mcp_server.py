@@ -213,7 +213,39 @@ VALID_RECORD_FIELDS = {
     "id", "project_id", "dataset_code", "parent_id", "batch_id",
     "doc_no", "entity_name", "amount", "currency", "event_date",
     "status", "payload", "embedding", "created_at", "updated_at", "score",
+    # 父单聚合模式下的派生字段
+    "matched_chunks", "chunk_doc_nos",
 }
+
+def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:
+    """条款召回按父法规聚合: 同一 parent_doc_no 只留最高分片段, 并记录命中片数。
+
+    父单聚合必须在截断之前做: 先取足量候选, 聚合后再切 limit, 否则同一部法规的
+    多个片段会挤占名额 (评测口径曾因此失真)。
+    """
+    groups: dict[str, list[dict]] = {}
+    for item in items:
+        payload = item.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                payload = {}
+        key = str((payload or {}).get("parent_doc_no") or item.get("doc_no") or item.get("id") or "")
+        if not key:
+            continue
+        groups.setdefault(key, []).append(item)
+
+    merged: list[dict] = []
+    for group in groups.values():
+        group.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
+        best = dict(group[0])
+        best["matched_chunks"] = len(group)
+        best["chunk_doc_nos"] = [g.get("doc_no") for g in group[:10]]
+        merged.append(best)
+    merged.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
+    return merged[: max(1, limit)]
+
 
 def project_fields(
     items: list[dict],
@@ -1807,6 +1839,7 @@ async def record_search(
     min_score: float = 0.40,
     search_mode: str | None = None,
     rerank: bool = False,
+    aggregate_parent: bool = False,
 ) -> dict:
     """语义向量与全文混合检索事实数据单据 (支持 768 维自然语言意图理解与知识库精准召回)。
 
@@ -1832,6 +1865,8 @@ async def record_search(
       'hybrid' 为向量+全文双通道 RRF 融合 (文号/术语精确查询更稳); 'semantic' / 'fulltext' 强制单通道。
     - rerank: 可选精排开关。开启后对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
       未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
+    - aggregate_parent: 可选父单聚合。条款数据集 (tax_regulation_article) 按 payload.parent_doc_no
+      合并同一部法规的多个片段, 保留最高分片段并回显 matched_chunks; 内部会先放大候选池再截断。
     """
     proj = await validate_and_negotiate_project(project, is_write=False)
 
@@ -1871,13 +1906,15 @@ async def record_search(
             except ValueError as exc:
                 return tool_error("INVALID_ARGUMENT", str(exc), tool="record_search")
         st = validated if len(validated) > 1 else validated[0]
+    # 父单聚合需要先放大候选池, 聚合后再截断 (否则同父多片会挤占名额)
+    fetch_limit = min(200, max(limit * 3, 30)) if aggregate_parent else limit
     rows, search_mode = await db.search_records(
         project_id=proj,
         query_vector=query_vector,
         query_text=s_query,
         dataset_code=dataset_code,
         status=st,
-        limit=limit,
+        limit=fetch_limit,
         offset=offset,
         min_score=min_score,
         return_mode=True,
@@ -1892,6 +1929,11 @@ async def record_search(
         if "amount" in d and d["amount"] is not None:
             d["amount"] = float(d["amount"])
         items_list.append(d)
+
+    aggregated = False
+    if aggregate_parent and items_list:
+        items_list = aggregate_parent_hits(items_list, limit)
+        aggregated = True
 
     rerank_applied = False
     if rerank and items_list:
@@ -1936,6 +1978,7 @@ async def record_search(
         "embedding_reason": embed_res.reason,
         "min_score": min_score,
         "rerank": rerank_applied,
+        "aggregated": aggregated,
         "total": len(items),
         "items": items,
     }

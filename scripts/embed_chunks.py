@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import time
 
 from logbook.db import db
@@ -41,7 +42,13 @@ def _embed_text(payload: dict) -> str:
     return " ".join(p for p in parts if p).strip()[:2048]
 
 
-async def _embed_one(rec: dict, retries: int = 2) -> dict:
+def _backoff_delay(attempt: int, base: float = 1.0, cap: float = 30.0) -> float:
+    """指数退避 + 抖动, 避免上游限流时同步重试形成尖峰。"""
+    delay = min(cap, base * (2 ** attempt))
+    return delay + random.uniform(0, delay * 0.3)
+
+
+async def _embed_one(rec: dict, retries: int = 3) -> dict:
     text = _embed_text(rec["payload"])
     t0 = time.perf_counter()
     for attempt in range(retries + 1):
@@ -54,7 +61,7 @@ async def _embed_one(rec: dict, retries: int = 2) -> dict:
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
             }
         if attempt < retries:
-            await asyncio.sleep(1.5 * (attempt + 1))
+            await asyncio.sleep(_backoff_delay(attempt))
     return {
         "id": rec["id"],
         "ok": False,
