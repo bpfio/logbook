@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (91)
+## 一、任务台账 (92)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DEPLOY-089-REHEARSAL | closed | verify | 0.8.9 迁移在生产备份上彩排: 迁移链 + 真实数据索引效果 | 本次提交 | 用 `logbook_20261203_1045_pre_chunk.dump` (18 号迁移状态, 7,171 行) 恢复到隔离库后升级: migrate up 应用 19+20, 01–18 校验和全部匹配; `check_search_plan.py --min-rows 5000` 输出 acl_mode=open / current_user=logbook / gin_index=yes → PASS; 同一真实查询"契税": 旧路径 (SET ROLE+RLS) 894ms 走 idx_records_scope 扫 5,057 行, 新路径 8.6ms 走 idx_records_tsv 仅 26 候选 (~104x); 代码路径 db.search_records 123ms 且 channels=['fulltext']; 彩排库已销毁, 生产未触碰; 结论: 迁移链与收益在生产形态数据上成立, 可执行部署 (待批准) (DEV-2026-12-03-43) |
 | L-DEPLOY-089-PREP | closed | docs | 0.8.9 生产落地手册 + 迁移惰性实证 (待批准执行) | 本次提交 | docs/DEPLOY_089_RUNBOOK.md: 前置检查 (project_groups 必须为 0)/镜像构建与载入/迁移先行的上线顺序/五步验收 (schema_migrations=20, check_search_plan gin_index=yes, doctor 三项, 金标 0.80+0.5767, 关键词 <1s)/三级回滚/停止条件; 实证迁移 20 对 0.8.8 完全惰性: GUC 未设置时 `current_setting(...,true)` 为 NULL, `NULL OR acl_project_visible(...)` 与原表达式同值 (本地 SET ROLE 实测 guc_unset=t / legacy_expr=t / effective=t); 生产迁移与部署仍待用户批准 (DEV-2026-12-03-42) |
 | L-SIMPLIFY-P1P3 | closed | refactor | P1-P3 减法收口: 冻结推广面 + 检索模式收敛 + 可靠性基线 (0.8.9) | 本次提交 | P1 复核: 信箱/租约已在 README、简报、`agent_collaborate` prompt 全面冻结, 新增 AGENT_MEMORY 第十一节"冻结边界"; P2: `record_search` 新增 `channels` 汇总命中通道 (放行进 VALID_RECORD_FIELDS), 消除 hybrid 零命中回显 semantic_vector 的歧义, 单测覆盖; P3: 新增 `scripts/check_search_plan.py` (模式一致性 + 开放态不降权 + ≥5000 行必须命中 idx_records_tsv) 并接入 gate 第 3 步, `logbook doctor` 增加可见性模式/伪向量闸门/全文索引三项断言, 新增 `scripts/restore_drill.sh` 并实测恢复 35MB 备份 (tax_regulation=5057 / records=7171 / projects=31, 临时库已清理); gate 6/6 全绿 (DEV-2026-12-03-41) |
 | L-ACL-FREEZE | closed | refactor | 冻结可见性参数面: 无挂组走开放态, 全文检索重回 GIN 索引 (0.8.9) | 本次提交 | 实测定位: 带 `LOGBOOK_AGENT_ID` 时数据面 SET ROLE 启用 RLS, 全文检索放弃 idx_records_tsv 改走全扫 (16,330 行 47ms→970ms 热 / 13s 冷), 根因是策略逐行调用 acl_project_visible (内含 3 个子查询); 三种 GUC 白名单写法实测仍是 Seq Scan, 只有不套 RLS 才回到 27ms → 采用二值模型: 开放态(无任何项目挂组)数据面不降权, 受限态保留原函数语义; 迁移 20 给 p_records_select 加 `logbook.acl_mode='open'` 短路 (保留 acl_project_visible 以便回滚); db.py 新增 refresh_acl_mode, 挂组/摘组自动换池; group_manage 标冻结; 新增集成用例 (20k 行执行计划断言 + 模式切换); gate 5/5 全绿; 线上基线 recall@5=0.80 / MRR=0.5767 不变, 生产迁移待批准 (DEV-2026-12-03-40) |

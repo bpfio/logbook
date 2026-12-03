@@ -14,6 +14,21 @@
 
 结论：迁移与镜像可分开上线；任一失败都能单独回退。
 
+## 一之二、上线前彩排（2026-12-03 已执行）
+
+在真实生产备份（`logbook_20261203_1045_pre_chunk.dump`，18 号迁移状态）上完整走了一遍升级：
+
+| 步骤 | 结果 |
+|---|---|
+| `pg_restore` 到隔离库 | 成功，`tax_regulation=5057` / `records=7171` / `projects=31` |
+| `logbook migrate up` | `applied=['19','20']`，01–18 校验和全部匹配，无漂移 |
+| `check_search_plan.py --min-rows 5000` | `acl_mode=open` `current_user=logbook` `gin_index=yes` → PASS |
+| 同一真实查询「契税」旧路径（SET ROLE + RLS） | 894ms，走 `idx_records_scope` 扫 5,057 行 |
+| 同一真实查询新路径（open，无 RLS） | 8.6ms，走 `idx_records_tsv` 仅 26 个候选 |
+| 代码路径 `db.search_records`（fulltext） | 123ms，返回 `channels=['fulltext']` |
+
+彩排库已销毁，未触碰生产。
+
 ## 二、部署前检查（只读）
 
 ```bash
