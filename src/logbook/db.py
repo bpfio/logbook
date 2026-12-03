@@ -2442,6 +2442,8 @@ class Database:
                 vis_idx = len(params)
                 params.append(pool)
                 lim_idx = len(params)
+                # 主路径只走 doc_no (btree): 片段号形如 "父单号#A001", 等值/前缀即可命中。
+                # 不在这里扫 payload —— 128MB 缓存的 NAS 上全表读 payload 冷缓存要数秒。
                 sql = f"""
                     SELECT id, project_id, dataset_code, parent_id, batch_id,
                            doc_no, entity_name, amount, currency, event_date,
@@ -2451,7 +2453,6 @@ class Database:
                     WHERE {' AND '.join(conditions)}
                       AND (
                         doc_no = ANY(${vis_idx}::text[])
-                        OR payload->>'parent_doc_no' = ANY(${vis_idx}::text[])
                         OR EXISTS (
                             SELECT 1 FROM unnest(${vis_idx}::text[]) AS v(prefix)
                             WHERE starts_with(doc_no, v.prefix || '#')
@@ -2461,6 +2462,20 @@ class Database:
                     LIMIT ${lim_idx};
                 """
                 rows = await conn.fetch(sql, *params)
+                if not rows:
+                    # 兜底: 少数数据集 doc_no 不带父单前缀, 只能按 payload 父单号反查
+                    fallback_sql = f"""
+                        SELECT id, project_id, dataset_code, parent_id, batch_id,
+                               doc_no, entity_name, amount, currency, event_date,
+                               status, payload, created_at, updated_at,
+                               1.0::float8 AS score
+                        FROM shared.records
+                        WHERE {' AND '.join(conditions)}
+                          AND payload->>'parent_doc_no' = ANY(${vis_idx}::text[])
+                        ORDER BY length(doc_no) ASC, id ASC
+                        LIMIT ${lim_idx};
+                    """
+                    rows = await conn.fetch(fallback_sql, *params)
                 if rows:
                     used_channels.append("exact")
                 for rank, row in enumerate(rows, start=1):
