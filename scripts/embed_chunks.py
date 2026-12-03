@@ -132,7 +132,15 @@ async def main() -> int:
         after_id = int(ckpt.get("last_id", after_id))
         done = int(ckpt.get("done", 0))
         failed = int(ckpt.get("failed", 0))
-        print(f"[resume] after_id={after_id} done={done} failed={failed}", flush=True)
+        # 失败记录不会推进 embedding, 若只按 last_id 续跑会永久跳过它们。
+        # 非重算模式依赖 "embedding IS NULL" 过滤, 因此从 0 重新扫描即可自然补跑失败项。
+        if not args.reembed:
+            after_id = 0
+        print(
+            f"[resume] after_id={after_id} done={done} failed={failed} "
+            f"(失败项将从 NULL 向量记录中补跑)",
+            flush=True,
+        )
 
     await db.connect()
     remaining = args.limit

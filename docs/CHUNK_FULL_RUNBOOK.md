@@ -98,6 +98,12 @@ python scripts/embed_chunks.py --project taxbase --dataset tax_regulation_articl
 - `--max-failures 20`：连续失败到阈值即停，避免把降级写满库。
 - 中断后续跑加 `--resume`。
 
+**断点续跑语义（2026-12-03 修复并验证）**：`--resume` 不再从 `last_id` 之后开始，
+而是回到 NULL 向量记录重新扫描——否则某一批里失败的记录会被 `last_id` 永久跨过，再也补不回来。
+本地以打桩嵌入在 12,468 片上验证：首跑 300 片 5 片失败，`--resume` 后 `after_id=0`，
+失败项与后续未处理项一并补跑（NULL 数量持续下降）。
+注：打桩环境下速率约 40~47 片/秒（无网络瓶颈），真实速率由星火 API 决定（实测约 5.5 秒/片）。
+
 **向量覆盖核验**
 
 ```sql

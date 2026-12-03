@@ -9,7 +9,7 @@
 
 ---
 
-## 一、任务台账 (76)
+## 一、任务台账 (77)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
@@ -21,6 +21,7 @@
 | L-FUSED-NODUMP | closed | fix | 修复强制 semantic 且嵌入不可用时检索退化为浏览全表 | 本次提交 | 端到端验证 aggregate_parent 时发现: `search_mode=semantic` 且 query_vector 为空会走 browse 分支返回全表 (F-SEARCH-06 禁止的行为); 改为返回空并标注 mode=unavailable; 新增集成用例; 端到端复验: semantic→unavailable/0 条, hybrid→fulltext_fallback/2 片, hybrid+aggregate→1 父单 matched_chunks=2 (DEV-2026-12-03-22) |
 | L-MINSCORE-CH | closed | fix | min_score 只约束纯向量命中, 不再把文号精确命中筛成 0 条 | 本次提交 | 实测: 混合模式下 `min_score=0.40` 时文号查询返回 0 条——全文归一化分仅 0.17, 与余弦不同量纲; 改为"命中 fulltext 通道的记录豁免阈值, 纯向量命中仍按余弦过滤"; 响应新增 vector_score 便于区分; 3 项集成用例覆盖 (含回归: 强命中保留 / 弱向量命中被筛) (DEV-2026-12-03-23) |
 | L-CHUNK-REHEARSAL | closed | verify | 全量切片在生产数据副本上彩排: 12,468 片写入 + 幂等重跑 | 本次提交 | 备份库副本实测: 首跑 72 秒 inserted 12,466/updated 2, 重跑 79 秒 inserted 0/updated 12,468; 父单 5,057 未变, 孤儿 0, 重复 doc_no 0, 12,468 片全部带 validity; 结论: 写库路径与幂等已验证, 生产变量主要是磁盘/CPU, 耗时大头是向量化 (DEV-2026-12-03-24) |
+| L-EMBED-RESUME | closed | fix | 修复向量化断点续跑会永久跳过失败记录 | 本次提交 | `--resume` 原先从 checkpoint 的 last_id 之后开始, 某批失败记录 (embedding 仍为 NULL) 因 id 已越过而永不重试; 改为非 reembed 模式下 after_id 归零, 依赖 `embedding IS NULL` 过滤自然补跑; 打桩实测: 300 片 5 片失败 → resume 后 after_id=0, NULL 数持续下降 (12166→11871→11289) (DEV-2026-12-03-25) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
 | L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |
