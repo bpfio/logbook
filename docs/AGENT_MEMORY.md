@@ -89,7 +89,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
   - `order_by`（`:1617`）缺省 `id_desc`（`event_date DESC, id DESC`，最新在前），可传 `asc/id_asc` 正序追溯。
 - `record_search`（`:1818`）
   - 768 维 HNSW 余弦召回，`min_score` 缺省 0.40；`status` 支持数组。
-  - `search_mode`：`hybrid`（缺省：向量+全文 RRF 融合，文号精确命中单独加权；空格分隔关键词走子串 OR）/`legacy`（向量优先、零命中才降级全文）/`semantic`/`fulltext`；响应回显 `search_mode` 与 `embedding_source`。
+  - `search_mode`：`hybrid`（缺省：向量+全文等权 RRF；文号精确命中走独立通道权重 3.0；空格分隔的多关键词在候选池内按命中词占比加成，不做全库子串扫描）/`legacy`（向量优先、零命中才降级全文）/`semantic`/`fulltext`；响应回显 `search_mode` 与 `embedding_source`。
   - `rerank=true` 启用精排（需 `RERANK_API_KEY`），最终分为 `0.4*原分 + 0.6*精排分`；失败静默保留原序。
   - `aggregate_parent=true`：条款数据集按 `payload.parent_doc_no` 聚合到父法规，保留最高分片段并回显 `matched_chunks`/`chunk_doc_nos`；内部会先把候选池放大到 `limit*3`（上限 200）再截断。
   - 大文本数据集建议用 `fields` 投影，别把整段法规全文拉回客户端。
@@ -108,6 +108,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 向量检索偶发"慢 100 倍" | asyncpg 预编译第 6 次执行后切通用计划，HNSW 退化为全表扫描（5,057 行 250ms→2.5ms） | 数据面连接初始化 `SET plan_cache_mode=force_custom_plan`（`db.py:_init_data_conn`） |
 | 宽投影检索走全表扫描 | SELECT 带 `payload` 且 `LIMIT>=25` 时规划器改走 `Seq Scan`（390ms） | 融合通道事务内 `SET LOCAL enable_seqscan=off` + 锁 `hnsw.ef_search` |
 | `hnsw.ef_search` 调大反而更慢 | 40→45 触发计划翻转，执行 14ms→300ms | 提升召回必须连同执行计划一起验证，勿只调参 |
+| 全表扫描 / 大 DDL 拖垮生产库 | postgres 容器内存上限 128MB，shared_buffers 装不下 37MB 的 `shared.records`；全库子串扫描冷缓存 2–10 秒，加生成列触发的整表重写 + HNSW 重建直接被 OOM 杀掉（signal 9，崩溃恢复约 40 秒） | 检索热路径禁止全表扫描与在线重写；中文关键词改进放在已召回的 ≤100 条候选内做覆盖度加权；必须改 schema 时先在隔离库评估内存与锁 |
 | 评测 recall 被"尺子"压低 | 聚合前按 5 条截断，同父多片挤占名额，recall@5 实际是 recall@2 | 候选池与展示位分离（`evaluation.py`），聚合后再截断 |
 | MCP 长连接空闲后首调失败 | 客户端会话断开，服务端本身正常（stdout 为纯 JSON-RPC） | 改用短连接通道（`scripts/eval_remote.py`）或给 SSH 配 `ServerAliveInterval` |
 | 部署前无法测新检索 | 缺生产密钥/未部署，本地算不出查询向量 | 用生产 Top800 真实得分 + 备份库向量最小二乘反解查询向量（留出验证 err≤0.01），本地复现检索做策略对比 |

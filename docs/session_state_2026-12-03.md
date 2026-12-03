@@ -183,3 +183,49 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 - 镜像：compose 改回 `logbook:0.8.3`（或 0.8.2）后 `docker compose down/up`。
 - 条款集：`python scripts/rollback_chunks.py --mode cancel --confirm`（检索默认已排除 cancelled）。
 - 数据库：`backups/logbook_20261203_1045_pre_chunk.dump`（NAS 与本地各一份，sha256 前缀 `b0126dac…`）。
+
+## 十八、会话交接（2026-12-03 18:30，最新）
+
+### 当前生产状态
+
+| 项目 | 状态 |
+|---|---|
+| 代码 | 本地 `main` = 远端 `bpfio/logbook`（`9425082`，本段随后提交一并推送），工作区 clean |
+| 镜像 | `logbook:0.8.8`（容器内 `logbook.__version__` = 0.8.8，代码 sha256 与本地 HEAD 逐位一致） |
+| 容器 | `logbook-app` + `logbook-postgres pgvector/pg18` 均 Up；compose 备份 `compose.yaml.bak_088` |
+| 数据 | 父单 `tax_regulation` 5,057（未改）；条款集 16,330 片，向量 16,330/16,330 |
+| 迁移 | `schema_migrations` = 19（**无新增迁移**；尝试中的第 20 条已回退删除） |
+| 门禁 | `scripts/gate.sh full` 5/5 全绿（unit / integration / replay 23 笔 / measure / dedup） |
+
+### 本轮交付（0.8.8）
+
+1. **默认检索模式 legacy → hybrid**（`db.search_records`、MCP 工具参数、`logbook eval` 三处一致）。
+2. **全文权重 0.5 → 1.0**：对称 RRF；0.5 时全文第 1 名（0.0082）低于向量第 30 名（0.0111），精确命中必被埋。
+3. **文号精确通道**：`looks_like_doc_number()` 识别年份方括号/第 N 号查询，`doc_number_variants()` 做去空白 + 全半角括号归一；SQL 先走 `doc_no` 等值/`starts_with(doc_no, 前缀 || '#')`（btree），查不到才回退 `payload->>'parent_doc_no'`。
+4. **多关键词覆盖度加成**：空格分隔查询在已召回候选（≤100 条）内按命中词占比排序加成（`LOGBOOK_HYBRID_KEYWORD_BOOST`，缺省 0.15），不做全库子串扫描。
+5. **金标随镜像分发**：`COPY docs/golden_queries_taxbase.json`，SSH 白名单壳内 `logbook eval` 无需 `--golden`。
+
+### 实测证据
+
+- `财税〔2019〕13号` → 第 1 名，`score=1.0`，`channels=[exact, fulltext]`；改前目标掉出前 10。
+- `国家税务总局公告2021年第28号` → 第 1 名（改前第 1 名是无关法规）。
+- `小微企业 增值税 免税 月销售额` → 覆盖度 1.0 的指引类文档进入前 5；热缓存 22–330ms。
+- 20 题金标（hybrid 默认）：recall@5 **0.80** / MRR@5 **0.5767**，逐题名次 `[1,23,1,1,1,1,1,5,15,None,2,3,9,1,1,3,1,2,3,3]` 与切默认前完全一致。
+- 金标 p50 单次检索 326ms（含每查询一次嵌入调用）；文号查询冷启动 1.4–2.5s（嵌入冷启动为主），热态 0.4s 量级。
+
+### 遗留与下一步
+
+1. MRR 0.5767 距 0.6 差 0.023，缺口是"语义近但版本/形态不同"的 4 题；换精排模型才可能补上（现用 `xop3qwen8breranker` 实测负收益，默认关闭）。
+2. 2 条缺向量记录待补：`PROBE-ALIAS-TEST`（探针残留，建议清理）、`国家税务总局 中国国家铁路集团有限公司公告2026年第22号`（金标 #17 期望文档）。
+3. 中文正文级关键词检索仍未做：需要 pg_trgm + 足够的 shared_buffers/内存余量，当前 128MB 限制下不可行。
+4. 架构改进（下一版）：切分挪进入库路径（写时切、异步向量化）。
+5. `RERANK_API_KEY` 曾明文出现，建议控制台轮换后更新 NAS `.env`。
+
+### 运维口径（下次接手直接可用）
+
+- 宿主：`ssh nas`（192.168.1.33），docker 在 `/share/CACHEDEV1_DATA/.qpkg/container-station/bin`。
+- 白名单壳：`ssh sysadmin@192.168.1.68 'logbook doctor|eval|status|...'`，只能跑 logbook 子命令。
+- 部署：本地 `docker build -t logbook:<ver> .` → `docker save | ssh nas docker load` → 改 compose 镜像 → **必须 `docker compose down && up -d`**（单重启 app 会让 postgres 留在旧 netns）。
+- compose 位于 `/share/CACHEDEV1_DATA/Container/logbook/compose.yaml`，密钥在同目录 `.env`，不入仓。
+- 回滚：compose 改回 `logbook:0.8.7` → `down/up`（0.8.8 无新增迁移，回退只需换镜像）。
+- NAS `/tmp` 是 64MB tmpfs，部署包不要落在那里；本轮已清掉遗留的 `logbook-0.8.2.tar.gz`。
