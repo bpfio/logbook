@@ -160,7 +160,7 @@ async def test_search_records_sql_params_unit():
          patch.object(db, "ensure_datasets_and_records_schema", AsyncMock()):
 
         # 1. 向量分支 (无 dataset_code): 必须有且仅有 $1 (project_id), $2 (vec), $3 (limit), $4 (offset)
-        res = await db.search_records(project_id="brix", query_vector=[0.1] * 768)
+        res = await db.search_records(project_id="brix", query_vector=[0.1] * 768, search_mode="legacy")
         assert res == []
         assert mock_conn.fetch.call_count == 1
         sql, *params = mock_conn.fetch.call_args[0]
@@ -173,7 +173,9 @@ async def test_search_records_sql_params_unit():
 
         # 2. 向量分支 (带 dataset_code): 必须有且仅有 $1 (project_id), $2 (dataset_code), $3 (vec), $4 (limit), $5 (offset)
         mock_conn.fetch.reset_mock()
-        res = await db.search_records(project_id="taxbase", dataset_code="tax_reg", query_vector=[0.1] * 768)
+        res = await db.search_records(
+            project_id="taxbase", dataset_code="tax_reg", query_vector=[0.1] * 768, search_mode="legacy"
+        )
         assert res == []
         assert mock_conn.fetch.call_count == 1
         sql, *params = mock_conn.fetch.call_args[0]
@@ -187,7 +189,7 @@ async def test_search_records_sql_params_unit():
 
         # 3. 降级全文检索 (带 query_text): 必须有且仅有 $1 (project_id), $2 (query_text), $3 (limit), $4 (offset)
         mock_conn.fetch.reset_mock()
-        res = await db.search_records(project_id="taxbase", query_text="增值税")
+        res = await db.search_records(project_id="taxbase", query_text="增值税", search_mode="legacy")
         assert res == []
         assert mock_conn.fetch.call_count == 1
         sql, *params = mock_conn.fetch.call_args[0]
@@ -198,7 +200,7 @@ async def test_search_records_sql_params_unit():
 
         # 4. 常规浏览 (无 vector、无 query_text): 必须有且仅有 $1 (project_id), $2 (limit), $3 (offset)
         mock_conn.fetch.reset_mock()
-        res = await db.search_records(project_id="taxbase")
+        res = await db.search_records(project_id="taxbase", search_mode="legacy")
         assert res == []
         assert mock_conn.fetch.call_count == 1
         sql, *params = mock_conn.fetch.call_args[0]
@@ -218,6 +220,7 @@ async def test_search_records_sql_params_unit():
             query_vector=[0.1] * 768,
             min_score=0.45,
             limit=50,
+            search_mode="legacy",
         )
         # 必须过滤掉 score 0.35 的低相关记录，仅保留 0.58
         assert len(res) == 1
@@ -243,6 +246,7 @@ async def test_search_records_sql_params_unit():
             project_id="taxbase",
             query_text="增值税",
             min_score=0.40,
+            search_mode="legacy",
         )
         assert len(res) == 2, "嵌入不可用时不应按余弦阈值裁掉全文结果"
         assert res[0]["doc_no"] == "D1" and res[0]["score"] == 0.6

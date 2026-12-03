@@ -105,7 +105,7 @@ Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面
 * `record_upsert(project, dataset_code, doc_no, payload, ...)`：原子登记/更新业务事实单据（数据集 JSON Schema 契约：必填字段与类型约束；自动生成 768 维语义向量）
 * `records_bulk_upsert(project, records)`：单事务批量原子入库（复合键 `(dataset_code, doc_no)` 幂等更新）
 * `record_query(project, dataset_code, status, doc_no, ...)`：结构化多维事实查询（支持状态数组、时间范围、金额范围与字段投影）
-* `record_search(project, query, dataset_code, limit, min_score, search_mode, aggregate_parent)`：768 维向量 + GIN 全文双通道检索；`search_mode` 取 `legacy`（向量优先，缺省）/`hybrid`（RRF 融合，文号与术语更稳）/`semantic`/`fulltext`；`aggregate_parent=true` 时条款结果按父法规聚合（保留最高分片段并回显命中片数）；响应回显 `search_mode`、`embedding_source`、`aggregated`
+* `record_search(project, query, dataset_code, limit, min_score, search_mode, aggregate_parent)`：768 维向量 + 全文双通道检索；`search_mode` 缺省为 `hybrid`（RRF 融合；文号精确命中单独加权至首位，空格分隔的关键词走子串 OR），可选 `legacy`（向量优先）/`semantic`/`fulltext`；`aggregate_parent=true` 时条款结果按父法规聚合（保留最高分片段并回显命中片数）；响应回显 `search_mode`、`embedding_source`、`aggregated`
 * `record_stats(project, dataset_code, status, ...)`：单表直查条件聚合统计（总数、总金额、状态分布等，时延 ~3ms）
 
 ### 2. 元数据字典与项目租户治理

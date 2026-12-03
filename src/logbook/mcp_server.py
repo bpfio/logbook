@@ -1867,7 +1867,7 @@ async def record_search(
     offset: int = 0,
     fields: list[str] | None = None,
     min_score: float = 0.40,
-    search_mode: str | None = None,
+    search_mode: str | None = "hybrid",
     rerank: bool = False,
     aggregate_parent: bool = False,
 ) -> dict:
@@ -1894,8 +1894,8 @@ async def record_search(
     - min_score: 可选相似度截断阈值 (0.0..1.0，缺省 0.40)。低于该得分的弱相关记录将被过滤；传 0.0 保留全量。
       语义为"余弦相似度", 只约束纯向量命中; 命中全文通道的记录 (含文号精确匹配) 不受该阈值限制,
       因为 ts_rank 归一化分与余弦不同量纲 (实测文号命中仅 ~0.17, 套用 0.40 会直接筛空)。
-    - search_mode: 可选检索模式。缺省 legacy (向量优先, 零命中才降级全文);
-      'hybrid' 为向量+全文双通道 RRF 融合 (文号/术语精确查询更稳); 'semantic' / 'fulltext' 强制单通道。
+    - search_mode: 可选检索模式。缺省 hybrid (向量+全文 RRF 融合, 文号精确命中单独加权);
+      'legacy' 为旧路径 (向量优先, 零命中才降级全文); 'semantic' / 'fulltext' 强制单通道。
     - rerank: 可选精排开关。开启后对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
       未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
     - aggregate_parent: 可选父单聚合。条款数据集 (tax_regulation_article) 按 payload.parent_doc_no

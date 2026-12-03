@@ -35,9 +35,49 @@ HYBRID_RRF_K = 60
 HYBRID_POOL_MIN = 30
 HYBRID_POOL_FACTOR = 2
 HYBRID_POOL_MAX = 100
-# 通道权重: 中文 simple 分词召回较粗, 全文通道默认降权, 避免稀释向量排序
+# 通道权重: 对称 RRF (1:1) 是标准做法; 早期把全文降权到 0.5 会让"文号精确命中"
+# 排到 30 条向量近邻之后 (实测 drop 出前 10), 故恢复等权。
 HYBRID_VECTOR_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_VECTOR_WEIGHT", "1.0"))
-HYBRID_FULLTEXT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_FULLTEXT_WEIGHT", "0.5"))
+HYBRID_FULLTEXT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_FULLTEXT_WEIGHT", "1.0"))
+# 文号精确通道: 结构化标识符查询 (如 财税〔2019〕13号) 必须压过语义近邻
+HYBRID_EXACT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_EXACT_WEIGHT", "3.0"))
+
+# 结构化文号特征: 年份方括号、第 N 号、〔…〕 包裹
+DOCNO_IDENTIFIER_RE = re.compile(r"[〔\[【（(]\s*(?:19|20)\d{2}\s*[〕\]】）)]|第\s*\d+\s*号")
+# 全角/半角括号归一, 便于"财税[2019]13号"命中库内"财税〔2019〕13号"
+_DOCNO_BRACKET_MAP = str.maketrans({"[": "〔", "]": "〕", "【": "〔", "】": "〕", "（": "(", "）": ")"})
+
+
+def looks_like_doc_number(text: str) -> bool:
+    """判断查询是否形如文号 (年份方括号 / 第N号), 用于开启文号精确通道。"""
+    value = (text or "").strip()
+    if not value or len(value) > 60:
+        return False
+    return bool(DOCNO_IDENTIFIER_RE.search(value))
+
+
+def doc_number_variants(text: str) -> list[str]:
+    """生成文号归一化变体 (去空白 + 括号全半角互转), 去重保序。"""
+    base = re.sub(r"\s+", "", (text or "").strip())
+    if not base:
+        return []
+    variants: list[str] = []
+    for candidate in (base, base.translate(_DOCNO_BRACKET_MAP)):
+        if candidate and candidate not in variants:
+            variants.append(candidate)
+    return variants
+
+
+def keyword_tokens(text: str, max_tokens: int = 6) -> list[str]:
+    """把"小微企业 增值税 免税"这类空格分隔查询拆成关键词; 整句问法返回空。
+
+    Postgres simple 分词不切中文, 整句会变成一个 lexeme, tsvector 通道对中文整句
+    检索等于失效; 关键词式查询改走子串匹配 (strpos), 不依赖分词器。
+    """
+    tokens = [t for t in re.split(r"\s+", (text or "").strip()) if len(t) >= 2]
+    if len(tokens) < 2:
+        return []
+    return tokens[:max_tokens]
 
 # 时效加权: 仅对法规类数据集生效, 依据 payload 中已采集的时效列
 VALIDITY_AWARE_DATASETS = {"tax_regulation", "tax_regulation_article"}
@@ -2070,7 +2110,8 @@ class Database:
             except (TypeError, ValueError):
                 parsed_min_score = None
 
-        mode_name = (search_mode or "legacy").strip().lower()
+        # 缺省走 hybrid: legacy "向量优先, 零命中才降级全文" 会让文号类精确查询永远进不了全文通道
+        mode_name = (search_mode or "hybrid").strip().lower()
         if mode_name in {"hybrid", "hybrid_rrf", "auto", "semantic", "vector", "fulltext", "keyword"}:
             channels = {
                 "hybrid": ("vector", "fulltext"),
@@ -2352,7 +2393,9 @@ class Database:
 
         wants_text = "fulltext" in channels and bool(query_text and query_text.strip())
         wants_vector = "vector" in channels and bool(query_vector)
-        if not wants_text and not wants_vector:
+        # 文号精确通道: 与 search_mode 无关, 只要查询形如文号就在同一份候选池里参与融合
+        docno_variants = doc_number_variants(query_text) if (query_text and looks_like_doc_number(query_text)) else []
+        if not wants_text and not wants_vector and not docno_variants:
             # 请求了检索但所需通道不可用 (例如强制 semantic 而嵌入降级):
             # 必须返回空并显式标注, 绝不能退化成浏览全表
             if query_vector or (query_text and query_text.strip()):
@@ -2381,10 +2424,46 @@ class Database:
                 fused[key] = entry
             entry["_scores"][channel] = max(value, entry["_scores"].get(channel, float("-inf")))
             entry["channels"].append(channel)
-            weight = HYBRID_VECTOR_WEIGHT if channel == "vector" else HYBRID_FULLTEXT_WEIGHT
+            weight = {
+                "vector": HYBRID_VECTOR_WEIGHT,
+                "fulltext": HYBRID_FULLTEXT_WEIGHT,
+                "exact": HYBRID_EXACT_WEIGHT,
+            }.get(channel, HYBRID_FULLTEXT_WEIGHT)
             entry["rrf"] += weight / (HYBRID_RRF_K + rank)
 
         async with self._pool.acquire() as conn:
+            # 文号精确通道: 命中即给满权重, 保证"财税〔2019〕13号"这类结构化查询稳定排首位
+            if docno_variants:
+                params = list(base_params)
+                conditions = list(base_conditions)
+                params.append(docno_variants)
+                vis_idx = len(params)
+                params.append(pool)
+                lim_idx = len(params)
+                sql = f"""
+                    SELECT id, project_id, dataset_code, parent_id, batch_id,
+                           doc_no, entity_name, amount, currency, event_date,
+                           status, payload, created_at, updated_at,
+                           1.0::float8 AS score
+                    FROM shared.records
+                    WHERE {' AND '.join(conditions)}
+                      AND (
+                        doc_no = ANY(${vis_idx}::text[])
+                        OR payload->>'parent_doc_no' = ANY(${vis_idx}::text[])
+                        OR EXISTS (
+                            SELECT 1 FROM unnest(${vis_idx}::text[]) AS v(prefix)
+                            WHERE starts_with(doc_no, v.prefix || '#')
+                        )
+                      )
+                    ORDER BY length(doc_no) ASC, id ASC
+                    LIMIT ${lim_idx};
+                """
+                rows = await conn.fetch(sql, *params)
+                if rows:
+                    used_channels.append("exact")
+                for rank, row in enumerate(rows, start=1):
+                    merge(row, "exact", rank, 1.0)
+
             if wants_vector:
                 probe_sql = (
                     f"SELECT EXISTS(SELECT 1 FROM shared.records WHERE "
@@ -2422,30 +2501,62 @@ class Database:
                         merge(row, "vector", rank, float(row["score"]))
 
             if wants_text:
-                params = list(base_params)
-                conditions = list(base_conditions)
                 q_text = query_text.strip()
-                params.append(q_text)
-                q_idx = len(params)
-                conditions.append(f"tsv_content @@ plainto_tsquery('simple', ${q_idx})")
-                params.append(pool)
-                lim_idx = len(params)
-                sql = f"""
-                    SELECT id, project_id, dataset_code, parent_id, batch_id,
-                           doc_no, entity_name, amount, currency, event_date,
-                           status, payload, created_at, updated_at,
-                           ts_rank_cd(tsv_content, plainto_tsquery('simple', ${q_idx})) AS score
-                    FROM shared.records
-                    WHERE {' AND '.join(conditions)}
-                    ORDER BY score DESC, event_date DESC, id DESC
-                    LIMIT ${lim_idx};
-                """
+                tokens = keyword_tokens(q_text)
+                if tokens:
+                    # 关键词式查询 (空格分隔): 中文 simple 分词不切词, tsvector 只认整句,
+                    # 改用子串 OR 召回, 得分 = 命中词占比, 天然落在 (0, 1]。
+                    content_expr = (
+                        "(doc_no || ' ' || COALESCE(entity_name, '') || ' ' || COALESCE(payload::text, ''))"
+                    )
+                    params = list(base_params)
+                    conditions = list(base_conditions)
+                    match_terms: list[str] = []
+                    hit_terms: list[str] = []
+                    for token in tokens:
+                        params.append(token)
+                        idx = len(params)
+                        match_terms.append(f"strpos({content_expr}, ${idx}) > 0")
+                        hit_terms.append(f"CASE WHEN strpos({content_expr}, ${idx}) > 0 THEN 1 ELSE 0 END")
+                    params.append(pool)
+                    lim_idx = len(params)
+                    hits_expr = " + ".join(hit_terms)
+                    sql = f"""
+                        SELECT id, project_id, dataset_code, parent_id, batch_id,
+                               doc_no, entity_name, amount, currency, event_date,
+                               status, payload, created_at, updated_at,
+                               ({hits_expr})::float8 / {len(match_terms)} AS score
+                        FROM shared.records
+                        WHERE {' AND '.join(conditions)} AND ({' OR '.join(match_terms)})
+                        ORDER BY score DESC, length({content_expr}) ASC, id ASC
+                        LIMIT ${lim_idx};
+                    """
+                else:
+                    params = list(base_params)
+                    conditions = list(base_conditions)
+                    params.append(q_text)
+                    q_idx = len(params)
+                    params.append(pool)
+                    lim_idx = len(params)
+                    sql = f"""
+                        SELECT id, project_id, dataset_code, parent_id, batch_id,
+                               doc_no, entity_name, amount, currency, event_date,
+                               status, payload, created_at, updated_at,
+                               ts_rank_cd(tsv_content, plainto_tsquery('simple', ${q_idx})) AS score
+                        FROM shared.records
+                        WHERE {' AND '.join(conditions)}
+                          AND tsv_content @@ plainto_tsquery('simple', ${q_idx})
+                        ORDER BY score DESC, event_date DESC, id DESC
+                        LIMIT ${lim_idx};
+                    """
                 rows = await conn.fetch(sql, *params)
                 if rows:
                     used_channels.append("fulltext")
                 for rank, row in enumerate(rows, start=1):
                     raw = float(row["score"])
-                    merge(row, "fulltext", rank, raw / (1.0 + raw))
+                    # 关键词通道已是 0~1 的命中占比; ts_rank 需单调归一化到 [0,1)
+                    value = raw if tokens else raw / (1.0 + raw)
+                    merge(row, "fulltext", rank, value)
 
         validity_aware = bool(dataset_code and dataset_code.strip().lower() in VALIDITY_AWARE_DATASETS)
         results: list[dict[str, Any]] = []
@@ -2465,27 +2576,30 @@ class Database:
                 entry["vector_score"] = round(raw_vec, 4)
             entry.pop("_scores", None)
             # min_score 契约是"余弦相似度", 只约束"纯向量命中";
-            # 命中全文通道的记录 (含文号精确匹配) 不受该阈值约束——两通道分数量纲不同,
+            # 命中全文/文号精确通道的记录不受该阈值约束——各通道分数量纲不同,
             # 套用 0.40 会把"文号精确命中"直接筛成 0 条。
-            if min_score is not None and "fulltext" not in entry["channels"]:
+            if min_score is not None and not ({"fulltext", "exact"} & set(entry["channels"])):
                 vec_score = entry.get("vector_score")
                 if vec_score is not None and vec_score < min_score:
                     continue
             results.append(entry)
 
-        if len(used_channels) >= 2:
+        channels_used = list(dict.fromkeys(used_channels))
+        if len(channels_used) >= 2:
             results.sort(key=lambda r: (r.get("rank_score") or 0.0, r.get("score") or 0.0), reverse=True)
         else:
             # 单通道时 RRF 只反映位次, 会与"分数×时效系数"打架; 直接按可解释分数排序
             results.sort(key=lambda r: r.get("score") or 0.0, reverse=True)
         page = results[offset : offset + limit]
 
-        if len(used_channels) >= 2:
+        if len(channels_used) >= 2:
             mode = "hybrid_rrf"
-        elif used_channels == ["vector"]:
+        elif channels_used == ["vector"]:
             mode = "semantic_vector"
-        elif used_channels == ["fulltext"]:
+        elif channels_used == ["fulltext"]:
             mode = "fulltext_fallback"
+        elif channels_used == ["exact"]:
+            mode = "docno_exact"
         else:
             mode = "hybrid_rrf"
         return (page, mode) if return_mode else page

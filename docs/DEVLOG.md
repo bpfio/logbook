@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (87)
+## 一、任务台账 (88)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DOCNO-KEYWORD | closed | fix | 文号精确通道 + 中文关键词子串召回; hybrid 转为默认检索模式 (0.8.8) | 本次提交 | 三处默认值 legacy→hybrid (db/mcp/eval); 全文权重 0.5→1.0 (对称 RRF): 实测 0.5 时"财税〔2019〕13号"目标掉出前 10, 1.0 仅到第 2, 故新增 docno 精确通道 (权重 3.0, btree 等值/前缀 + 括号全半角归一) 稳定第 1; 中文 simple 分词把整句当一个 lexeme, AND 语义下"小微企业 增值税 免税"恒为 0 命中 → 空格分隔关键词改 strpos 子串 OR (得分=命中词占比), 自然语言整句不触发该通道; 金标 20 题 recall@5=0.80 / MRR@5=0.5767 不变; gate 5/5 全绿 (DEV-2026-12-03-37) |
 | L-EVAL-RULER | closed | feat | 金标评测尺子修正: 候选池 50 -> 父单聚合 -> 前 5, 并封装为 `logbook eval` 子命令 | 本次提交 | 旧脚本先取 5 条再聚合, 同父多片挤占名额导致 recall@5 失真; 新增 `logbook/evaluation.py` 纯函数核心 (可注入嵌入), CLI 与 scripts/eval_retrieval.py 共用; 失败归因分 embedding_degraded/no_candidates/miss_out_of_pool/ranked_low; 修正后整篇基线 recall@5=0.70 / MRR@5=0.4917 (原 0.60/0.4167 为尺子失真) (DEV-2026-12-03-09) |
 | L-CHUNK-RUNBOOK | closed | docs | 全量切片执行手册 + 切片脚本改动后复核 (12,468 片) | 本次提交 | docs/CHUNK_FULL_RUNBOOK.md: 前置备份/干跑/写库/核验 SQL/向量化断点续跑/回滚/停止条件; 改动(切片继承父单时效字段)后重跑 dry-run 复核: 5,057 父单 / 3,200 短文跳过 / 1,857 需切 / 12,468 片 / 平均 641.8 字 / 重复 0; 抽样 财税〔2019〕13号#A001 payload 已含 validity/effect_level 等字段 (DEV-2026-12-03-16) |
 | L-CHUNK-SCHEMA | closed | fix | 切片数据集契约补齐时效字段, 消除"写了但契约没声明"的隐患 | 本次提交 | CHUNK_SCHEMA 增补 validity/validity_raw/validity_review_status/abolish_date/effect_level/effect_level_raw 六个字符串属性; 本地 `--ids --apply` 实测 2 片写入成功且 payload 带 validity=in_force/effect_level=caishui_document; 顺带确认: 当前 upsert 仅在 patch 分支做 Schema 校验, 纯新增/批量写入未强制 (另立观察项, 未改) (DEV-2026-12-03-18) |
@@ -192,8 +193,8 @@
 
 **3. 混合检索 + 时效加权**
 
-- `db._search_fused`: 向量与全文各取候选, RRF(k=60) 融合, 结果携带 `rank_score` 与 `channels`, `search_mode` 回显 `hybrid_rrf` / `semantic_vector` / `fulltext_fallback`。
-- 旧路径 (`legacy`) 原样保留, 默认不切换; 待金标对比后再决定是否改默认。
+- `db._search_fused`: 向量与全文各取候选, RRF(k=60) 等权融合, 结果携带 `rank_score` 与 `channels`, `search_mode` 回显 `hybrid_rrf` / `semantic_vector` / `fulltext_fallback` / `docno_exact`。
+- 0.8.8 起 `hybrid` 为默认模式; `legacy`（向量优先）仍可选。文号类查询另走精确通道（权重 3.0），空格分隔关键词走子串 OR。
 - 时效加权: `validity in {abolished,repealed,invalid,expired,...}` 或 `abolish_date <= today` 时乘以 0.85, 仅作用于 `tax_regulation` / `tax_regulation_article`; 切片脚本同步继承父单时效字段。
 
 **4. 两个真实性能缺陷 (实测发现, 非臆测)**

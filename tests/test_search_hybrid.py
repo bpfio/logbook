@@ -98,6 +98,7 @@ async def test_hybrid_recovers_fulltext_only_hits_and_boosts_validity():
         query_vector=query_vec,
         query_text="税总货劳函",
         limit=2,
+        search_mode="legacy",
     )
     legacy_docs = [r["doc_no"] for r in legacy]
     assert doc_no_only not in legacy_docs, "旧路径只走向量, 不应包含纯全文命中"
