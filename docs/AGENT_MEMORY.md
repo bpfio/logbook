@@ -113,6 +113,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 部署前无法测新检索 | 缺生产密钥/未部署，本地算不出查询向量 | 用生产 Top800 真实得分 + 备份库向量最小二乘反解查询向量（留出验证 err≤0.01），本地复现检索做策略对比 |
 | 数据集 Schema 形同虚设 | `validate_payload_schema` 只在 `is_patch=True` 分支调用，纯新增/批量写入不校验，`additionalProperties:false` 拦不住脏字段 | 已知缺口（DEV-2026-12-03-18），改契约时仍需手动保证 payload 与 schema 一致 |
 | `min_score` 与全文分不同量纲 | 余弦阈值被套到 ts_rank 归一化分上（文号命中仅 ~0.17），默认 0.40 会把全文结果筛空；嵌入不可用时检索直接全空 | 已修（DEV-2026-12-03-23）：向量通道不可用或命中 fulltext 时豁免阈值，纯向量仍按余弦过滤 |
+| 评测失败要能归因到数据 | 只看 `rank=None` 分不清"排序差"与"文档没向量/不存在/已取消" | `logbook eval` 现输出 expect_state 与四类失败：expect_missing / expect_no_vector / expect_cancelled / miss_out_of_pool / ranked_low |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 

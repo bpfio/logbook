@@ -72,6 +72,14 @@ def test_classify_failure_branches():
     assert classify_failure({"rank": 9, "pool_size": 10, "embedding_source": "spark_maas"}, 5) == "ranked_low"
 
 
+def test_classify_failure_prioritises_expect_doc_state():
+    base = {"rank": None, "pool_size": 10, "embedding_source": "spark_maas"}
+    assert classify_failure({**base, "expect_state": "missing"}, 5) == "expect_missing"
+    assert classify_failure({**base, "expect_state": "no_vector"}, 5) == "expect_no_vector"
+    assert classify_failure({**base, "expect_state": "cancelled"}, 5) == "expect_cancelled"
+    assert classify_failure({**base, "expect_state": "ok"}, 5) == "miss_out_of_pool"
+
+
 def test_load_golden_rejects_incomplete_items(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps([{"query": "缺期望文号"}]), encoding="utf-8")

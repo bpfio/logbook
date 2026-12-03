@@ -138,6 +138,14 @@ def classify_failure(detail: dict[str, Any], top: int) -> str | None:
     rank = detail.get("rank")
     if rank is not None and rank <= top:
         return None
+    # 先看期望文档自身状态: 缺向量/不存在/已取消 都不是"排序问题"
+    state = detail.get("expect_state")
+    if state == "missing":
+        return "expect_missing"
+    if state == "no_vector":
+        return "expect_no_vector"
+    if state == "cancelled":
+        return "expect_cancelled"
     if detail.get("embedding_source") not in (None, "spark_maas"):
         return "embedding_degraded"
     if not detail.get("pool_size"):
@@ -145,6 +153,33 @@ def classify_failure(detail: dict[str, Any], top: int) -> str | None:
     if rank is None:
         return "miss_out_of_pool"
     return "ranked_low"
+
+
+async def fetch_expect_states(project: str, dataset: str, doc_nos: list[str]) -> dict[str, str]:
+    """批量查询期望文档的可用状态: ok / missing / no_vector / cancelled。"""
+    from .db import db as _db
+
+    if not doc_nos:
+        return {}
+    async with _db._pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT doc_no, status, (embedding IS NULL) AS no_vec FROM shared.records "
+            "WHERE project_id = $1 AND dataset_code = $2 AND doc_no = ANY($3::text[]);",
+            project,
+            dataset,
+            list(set(doc_nos)),
+        )
+    states: dict[str, str] = {}
+    for r in rows:
+        if r["status"] == "cancelled":
+            states[r["doc_no"]] = "cancelled"
+        elif r["no_vec"]:
+            states[r["doc_no"]] = "no_vector"
+        else:
+            states[r["doc_no"]] = "ok"
+    for doc_no in doc_nos:
+        states.setdefault(doc_no, "missing")
+    return states
 
 
 async def run_eval(
@@ -168,6 +203,14 @@ async def run_eval(
     golden = load_golden(resolve_golden(golden_path))
     details: list[dict[str, Any]] = []
     embedding_sources: dict[str, int] = {}
+    # 期望文档自身状态 (缺向量/不存在/已取消) 只在整篇评测时可用;
+    # 条款模式期望的是父单号, 不在切片数据集内, 跳过。
+    expect_states: dict[str, str] = {}
+    if not aggregate_parent:
+        try:
+            expect_states = await fetch_expect_states(project, dataset, [g["expect_doc_no"] for g in golden])
+        except Exception:
+            expect_states = {}
 
     for item in golden:
         started = time.perf_counter()
@@ -207,6 +250,7 @@ async def run_eval(
             ],
             "mode": mode,
             "embedding_source": source,
+            "expect_state": expect_states.get(item["expect_doc_no"]),
             "latency_ms": int((time.perf_counter() - started) * 1000),
         }
         if rank is not None and rank <= top:
@@ -232,7 +276,15 @@ async def run_eval(
         **metrics,
         "failures": {
             key: sum(1 for d in details if d.get("failure") == key)
-            for key in ("embedding_degraded", "no_candidates", "miss_out_of_pool", "ranked_low")
+            for key in (
+                "expect_missing",
+                "expect_no_vector",
+                "expect_cancelled",
+                "embedding_degraded",
+                "no_candidates",
+                "miss_out_of_pool",
+                "ranked_low",
+            )
         },
         "details": details,
     }
