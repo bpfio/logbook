@@ -101,7 +101,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 |---|---|---|
 | `record_search` 报 `42P18` | 向量召回 0 命中时 fallthrough 到降级分支，`params` 被重复追加，SQL 未引用 `$2` 导致 PG 无法推断类型 | 0.5.3 修复（`L-REC-FIX`），各分支独立构建参数 |
 | 大单据导致 SSH 管道假死 | `StreamReader` 默认单行上限 64KB，超限抛 `ValueError: Chunk exceed the limit`，连接永久挂起 | 已显式 `limit=4MB`（`src/logbook/ssh_server.py:387`） |
-| 查询 10s 超时 | `command_timeout` 硬编码 10s，taxbase 大 payload 回表易超时 | 现为 `LOGBOOK_COMMAND_TIMEOUT`，缺省 20s（`src/logbook/db.py:137`） |
+| 查询 10s 超时 | `command_timeout` 硬编码 10s，taxbase 大 payload 回表易超时 | `LOGBOOK_COMMAND_TIMEOUT` 缺省 60s；批量写单语句另有 `LOGBOOK_BULK_TIMEOUT`（180s）。NAS 机械盘单条 UPDATE 实测 229ms（HNSW 维护），20s 会误杀批量 |
 | 更新丢字段 | `payload = $11::jsonb` 全量覆盖 | 0.8.1 增 `patch=True` 浅合并 + 重新 Schema 校验 |
 | 按 `id` 更新却必须带 `doc_no` | 读写字段不对称 | 0.8.1 解耦，按 id 更新可省略单号 |
 | `extra_forbidden` 频发 | FastMCP 严格校验未声明参数（如给 `dataset_manage` 传 `project`） | 0.8.0 起为高频工具补宽容参数，仍应只传文档声明的字段 |

@@ -55,6 +55,9 @@ VALIDITY_PENALTY = float(os.getenv("LOGBOOK_VALIDITY_PENALTY", "0.85"))
 # 权威性先验: effect_level='other' 多为政策指引/公报汇编 (派生解读), 正式发文优先
 AUTHORITY_PENALTY = float(os.getenv("LOGBOOK_AUTHORITY_PENALTY", "0.95"))
 
+# 批量写入单语句超时: 大 payload/慢磁盘上单条 INSERT 可能远超默认命令超时
+BULK_STATEMENT_TIMEOUT = float(os.getenv("LOGBOOK_BULK_TIMEOUT", "180"))
+
 
 class Database:
     @staticmethod
@@ -160,7 +163,9 @@ class Database:
                 pool = None
 
             if pool is None:
-                cmd_timeout = float(os.getenv("LOGBOOK_COMMAND_TIMEOUT", "20.0"))
+                # 20s 在 NAS 慢盘 + 大 payload 的批量写入上会误杀 (2026-12-03 实测);
+                # 交互查询仍受 MCP 层时限约束, 这里放宽到 60s, 批量另有 BULK_STATEMENT_TIMEOUT。
+                cmd_timeout = float(os.getenv("LOGBOOK_COMMAND_TIMEOUT", "60.0"))
                 pool = await asyncpg.create_pool(
                     host=self.host,
                     port=self.port,
@@ -1844,6 +1849,7 @@ class Database:
                             json.dumps(r.payload, ensure_ascii=False),
                             vec_literal,
                             r.project_id,
+                            timeout=BULK_STATEMENT_TIMEOUT,
                         )
                         updated_cnt += 1
                     else:
@@ -1863,6 +1869,7 @@ class Database:
                             vec_literal,
                             r.created_at,
                             r.updated_at,
+                            timeout=BULK_STATEMENT_TIMEOUT,
                         )
                         inserted_cnt += 1
 
