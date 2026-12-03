@@ -229,3 +229,7 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 - compose 位于 `/share/CACHEDEV1_DATA/Container/logbook/compose.yaml`，密钥在同目录 `.env`，不入仓。
 - 回滚：compose 改回 `logbook:0.8.7` → `down/up`（0.8.8 无新增迁移，回退只需换镜像）。
 - NAS `/tmp` 是 64MB tmpfs，部署包不要落在那里；本轮已清掉遗留的 `logbook-0.8.2.tar.gz`。
+
+### 台账检查点
+
+- `CHK-20261203-SEMANTIC-P4`（record id 26413，commit_head `1257c46`）：本段 0.8.8 收官状态，含健康项与遗留清单。
