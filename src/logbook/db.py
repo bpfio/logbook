@@ -2166,9 +2166,10 @@ class Database:
                 q_idx = len(params)
                 conditions.append(f"tsv_content @@ plainto_tsquery('simple', ${q_idx})")
 
-                # 注意: 若是无向量库平滑降级 (query_vector 存在但 not has_vectors)，
-                # parsed_min_score 是为向量余弦相似度设定的默认截断阈值，不应用于阻断全文精确匹配 (F-SEARCH-08)
-                is_vector_fallback = bool(query_vector and not has_vectors)
+                # 注意: 凡是向量通道不可用 (嵌入降级 query_vector 为空, 或库内无向量),
+                # parsed_min_score 是为余弦相似度设定的阈值, 不应用于阻断全文结果 (F-SEARCH-08)。
+                # 否则嵌入一挂, 默认 0.40 会把全文命中全部筛空, 检索直接失效。
+                is_vector_fallback = query_vector is None or not has_vectors
                 if parsed_min_score is not None and not is_vector_fallback:
                     # 归一化得分 score_norm = raw / (1 + raw) >= min_score => raw >= min_score / (1 - min_score)
                     if parsed_min_score < 1.0:

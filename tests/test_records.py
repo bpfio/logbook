@@ -233,7 +233,7 @@ async def test_search_records_sql_params_unit():
         assert "(1 - (embedding <=> $2::vector)) >= $3" in sql
         assert "LIMIT $4 OFFSET $5" in sql
 
-        # 6. 全文检索 + min_score 截断
+        # 6. 无向量时的全文降级: min_score 是余弦阈值, 不得把全文命中筛空
         mock_conn.fetch.reset_mock()
         mock_conn.fetch.return_value = [
             {"id": "rec_1", "doc_no": "D1", "score": 1.50, "payload": "{}"},
@@ -244,15 +244,14 @@ async def test_search_records_sql_params_unit():
             query_text="增值税",
             min_score=0.40,
         )
-        assert len(res) == 1
-        assert res[0]["doc_no"] == "D1"
-        assert res[0]["score"] == 0.6
+        assert len(res) == 2, "嵌入不可用时不应按余弦阈值裁掉全文结果"
+        assert res[0]["doc_no"] == "D1" and res[0]["score"] == 0.6
+        assert res[1]["score"] == 0.1667
         sql, *params = mock_conn.fetch.call_args[0]
-        # 参数结构: $1 (project_id), $2 (query_text), $3 (min_score 对应的 raw_cutoff), $4 (limit), $5 (offset)
-        assert len(params) == 5
+        # 参数结构: $1 (project_id), $2 (query_text), $3 (limit), $4 (offset)
+        assert len(params) == 4
         assert params[1] == "增值税"
-        assert abs(params[2] - 0.40 / 0.60) < 1e-6
-        assert "ts_rank_cd(tsv_content, plainto_tsquery('simple', $2)) >= $3" in sql
+        assert "ts_rank_cd(tsv_content, plainto_tsquery('simple', $2)) >= $" not in sql
 
 
 @pytest.mark.asyncio

@@ -215,6 +215,8 @@ VALID_RECORD_FIELDS = {
     "status", "payload", "embedding", "created_at", "updated_at", "score",
     # 父单聚合模式下的派生字段
     "matched_chunks", "chunk_doc_nos",
+    # 检索派生分数
+    "vector_score", "rerank_score",
 }
 
 def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:

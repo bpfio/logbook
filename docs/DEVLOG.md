@@ -103,7 +103,7 @@
 | F-GOLD-RECENCY | 金标评测 | P2 | open | 金标 #9 仅差 0.007 进前五; 加"时效意图"(查询含最新/现行)近因加成后 recall@5 可达 0.80 / MRR 0.61 | 20 条金标中仅 1 条含时效意图, 该提升无法与过拟合区分, 故未采纳; 先扩充时效意图金标再评估 (DEV-2026-12-03-21) |
 | F-SCHEMA-GAP | 代码审计 | P2 | open | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | 未改动 (会改变生产写入行为); 改契约时须手工保证 payload 与 schema 一致, 已记入 AGENT_MEMORY (DEV-2026-12-03-18) |
 | F-FUSED-DUMP | 端到端探针 | P1 | fixed | 强制 `search_mode=semantic` 而嵌入不可用时, `_search_fused` 落入 browse 分支返回全表 (与 F-SEARCH-06 直接冲突) | 改为返回空且 `mode=unavailable`; 集成用例覆盖; 本地 MCP 通道三态复验通过 (DEV-2026-12-03-22) |
-| F-MINSCORE-DIM | 端到端探针 | P1 | fixed | `min_score`(余弦语义) 被套用到全文归一化分, 文号精确命中仅 0.17 而被 0.40 筛空, 混合检索的核心价值失效 | 融合通道改为"命中 fulltext 豁免阈值, 纯向量仍按余弦过滤"; legacy 全文分支仍保留旧规则 (F-SEARCH-09 决策), 已记差异待统一 (DEV-2026-12-03-23) |
+| F-MINSCORE-DIM | 端到端探针 | P1 | fixed | `min_score`(余弦语义) 被套用到全文归一化分, 文号精确命中仅 0.17 而被 0.40 筛空; 嵌入不可用时更严重——默认 0.40 会把全文结果**全部**筛空, 检索彻底失效 | 融合通道: 命中 fulltext 的记录豁免阈值, 纯向量仍按余弦过滤; legacy 全文分支: 向量通道不可用 (query_vector 为空或库内无向量) 时整体豁免阈值。test_records 用例 6 同步改为新契约 (DEV-2026-12-03-23) |
 | F-OPS-NETNS | ops | P1 | fixed | logbook-app OOM 退出重启后与 logbook-postgres 共享网络命名空间断裂导致 5432 Connection Refused | 协同编排重启双容器重建网络沙箱对齐 netns，并将 logbook-app 内存上限提升至 512MB 根除多 Agent 并发 OOM 隐患 (DEV-2026-11-25-01) |
 | F-MCP-ORDERBY | review | P2 | fixed | Agent 习惯性传 order_by='id_desc' 遭 FastMCP extra_forbidden 阻断 | 工具说明书未交代默认排序机制诱发脑补; 完善说明书并宽容支持 order_by 切换排序 (DEV-2026-11-16-01) |
 | F-MCP-ROUTEA | review | P2 | fixed | dataset_manage/message_action 缺失 project 参数导致习惯性传参被 FastMCP extra_forbidden 阻断 | FastMCP 全局 extra='forbid' 导致 Agent 传递 project 被拒; 增设可选 project 参数宽容容错 (DEV-2026-11-15-01) |
