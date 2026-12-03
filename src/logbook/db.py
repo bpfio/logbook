@@ -2506,9 +2506,8 @@ class Database:
                 if tokens:
                     # 关键词式查询 (空格分隔): 中文 simple 分词不切词, tsvector 只认整句,
                     # 改用子串 OR 召回, 得分 = 命中词占比, 天然落在 (0, 1]。
-                    content_expr = (
-                        "(doc_no || ' ' || COALESCE(entity_name, '') || ' ' || COALESCE(payload::text, ''))"
-                    )
+                    # search_text 是迁移 20 落盘的生成列 (文号+机关+payload), 避免逐行 JSONB 转文本
+                    content_expr = "search_text"
                     params = list(base_params)
                     conditions = list(base_conditions)
                     match_terms: list[str] = []
