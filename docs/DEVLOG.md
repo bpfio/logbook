@@ -210,7 +210,7 @@
 **6. 验证**
 
 - `scripts/gate.sh full` 5/5 全绿 (unit 99 项 + 新增 8 项评测/4 项精排; integration 42 项 + 新增混合检索集成用例; replay 23/23; measure; dedup)。
-- 生产备份 `backups/logbook_20261203_1045_pre_chunk.dump` 已恢复到本地临时库做规模验证 (5,057 条 / 5,055 向量), 未触碰生产。
+- 生产备份 `backups/logbook_20261203_1045_pre_chunk.dump` **恢复演练通过 (两次)**: `pg_restore` 返回 0, 恢复后 `tax_regulation` 为 5,057 条、其中 5,055 条带 768 维向量, 与生产一致; 未触碰生产。
 - 未完成 (需用户裁决): 全量切片与向量化、生产部署、rerank 密钥轮换。
 
 ---
