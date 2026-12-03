@@ -1,0 +1,70 @@
+"""嵌入查询侧重试策略单测 (MockTransport, 不触网)。"""
+
+import httpx
+import pytest
+
+import logbook.vector as vec
+
+
+def _patch_client(monkeypatch, handler):
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        vec.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_retries_on_502_then_succeeds(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_API_KEY", "dummy")
+    monkeypatch.setenv("EMBEDDING_RETRY_ATTEMPTS", "2")
+    monkeypatch.setenv("EMBEDDING_RETRY_BACKOFF", "0")
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(502, json={"error": "bad gateway"})
+        return httpx.Response(200, json={"data": [{"embedding": [0.1] * 768}]})
+
+    _patch_client(monkeypatch, handler)
+    res = await vec.get_embedding("增值税进项税额", use_cache=False)
+    assert res.source == vec.REAL_SOURCE
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_does_not_retry_on_400(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_API_KEY", "dummy")
+    monkeypatch.setenv("EMBEDDING_RETRY_ATTEMPTS", "3")
+    monkeypatch.setenv("EMBEDDING_RETRY_BACKOFF", "0")
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(400, json={"error": "bad request"})
+
+    _patch_client(monkeypatch, handler)
+    res = await vec.get_embedding("增值税进项税额", use_cache=False)
+    assert res.source == vec.NONE_SOURCE
+    assert res.reason == "http_400"
+    assert calls["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_gives_up_after_attempts(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_API_KEY", "dummy")
+    monkeypatch.setenv("EMBEDDING_RETRY_ATTEMPTS", "2")
+    monkeypatch.setenv("EMBEDDING_RETRY_BACKOFF", "0")
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    _patch_client(monkeypatch, handler)
+    res = await vec.get_embedding("增值税进项税额", use_cache=False)
+    assert res.source == vec.NONE_SOURCE
+    assert res.reason == "http_503"
+    assert calls["n"] == 2

@@ -9,6 +9,7 @@
 - 可观测: 结果携带 source / latency_ms / reason，调用方可区分真向量与降级。
 """
 
+import asyncio
 import hashlib
 import os
 import time
@@ -118,35 +119,49 @@ async def get_embedding(
     if not api_key:
         reason = "missing_api_key"
     else:
+        attempts = max(1, int(os.getenv("EMBEDDING_RETRY_ATTEMPTS", "2")))
         try:
-            payload = {"input": [text], "model": model}
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            }
-            async with httpx.AsyncClient(timeout=eff_timeout) as client:
-                resp = await client.post(api_url, headers=headers, json=payload)
-            if resp.status_code == 200:
-                items = resp.json().get("data", [])
-                if items:
-                    raw_vec = items[0]["embedding"]
-                    vec = list(raw_vec[:target_dim])
-                    if len(vec) < target_dim:
-                        vec += [0.0] * (target_dim - len(vec))
-                    norm = sum(x * x for x in vec) ** 0.5
-                    if norm > 0:
-                        vec = [round(x / norm, 6) for x in vec]
-                        latency_ms = int((time.perf_counter() - started) * 1000)
-                        result = EmbeddingResult(vec, REAL_SOURCE, latency_ms, None)
-                        _cache_put(cache_key, result)
-                        return result
-                    reason = "zero_norm"
+            backoff = float(os.getenv("EMBEDDING_RETRY_BACKOFF", "0.4"))
+        except ValueError:
+            backoff = 0.4
+        payload = {"input": [text], "model": model}
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=eff_timeout) as client:
+                    resp = await client.post(api_url, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    items = resp.json().get("data", [])
+                    if items:
+                        raw_vec = items[0]["embedding"]
+                        vec = list(raw_vec[:target_dim])
+                        if len(vec) < target_dim:
+                            vec += [0.0] * (target_dim - len(vec))
+                        norm = sum(x * x for x in vec) ** 0.5
+                        if norm > 0:
+                            vec = [round(x / norm, 6) for x in vec]
+                            latency_ms = int((time.perf_counter() - started) * 1000)
+                            result = EmbeddingResult(vec, REAL_SOURCE, latency_ms, None)
+                            _cache_put(cache_key, result)
+                            return result
+                        reason = "zero_norm"
+                    else:
+                        reason = "empty_embedding"
                 else:
-                    reason = "empty_embedding"
-            else:
-                reason = f"http_{resp.status_code}"
-        except Exception as exc:  # 网络抖动/超时/解析失败
-            reason = f"{type(exc).__name__}"
+                    reason = f"http_{resp.status_code}"
+                    # 仅对上游 5xx/429 这类"瞬时抖动"重试; 4xx 参数类错误重试无意义
+                    if resp.status_code not in (429, 500, 502, 503, 504):
+                        break
+            except Exception as exc:  # 网络抖动/超时/解析失败
+                reason = f"{type(exc).__name__}"
+                # 超时重试会把最坏延迟翻倍, 只对连接类快速失败重试
+                if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    break
+            if attempt < attempts - 1:
+                await asyncio.sleep(backoff * (2 ** attempt))
 
     latency_ms = int((time.perf_counter() - started) * 1000)
 
