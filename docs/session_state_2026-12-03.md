@@ -83,6 +83,7 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 |---|---|---|
 | `logbook eval` 子命令 + `evaluation.py` 核心 | 完成 | `tests/test_evaluation.py` 8 项；CLI `--help` 可用 |
 | 评测尺子修正（候选 50 → 父单聚合 → 前 5） | 完成 | 整篇基线 recall@5=0.70 / MRR=0.4917（原 0.60/0.4167 为失真） |
+| 时效 + 权威性加权 | 完成 | 20 题实测 recall@5=0.75 / MRR@5=0.56（加权前 0.70/0.4917） |
 | 混合检索 RRF(k=60) + `search_mode` 回显 | 完成 | `tests/test_search_hybrid.py`；legacy 路径原样保留 |
 | 时效加权（废止 ×0.85，仅法规数据集） | 完成 | 集成用例断言同向量下已废止排后 |
 | pgvector 性能悬崖（通用计划 + seqscan） | 完成 | 5,057 条：legacy p50 15ms，hybrid p50 37.6ms |
@@ -97,6 +98,7 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 3. **宽投影悬崖**：选 `payload` 且 `LIMIT>=25` 时规划器改走 Seq Scan（390ms）；融合通道用事务内 `SET LOCAL enable_seqscan=off` 规避。
 4. **`hnsw.ef_search` 不是越大越好**：本数据集 40→45 即触发计划翻转（14ms→300ms），提升召回要连同计划稳定性一起验证。
 5. **MCP 长连接**：空闲后首调失败；评测/巡检优先走短连接通道（`scripts/eval_remote.py`、`ssh ... logbook doctor`）。
+6. **反解测量法**：部署前用"生产 Top800 得分 + 备份库向量做最小二乘"反解查询向量（留出验证 max_err≤0.0093、corr≥0.997），可在本地复现生产检索做策略对比；仅用于对比，不作验收依据。
 
 ## 十一、仍需用户裁决
 

@@ -15,7 +15,7 @@
 |---|---|---|---|---|---|
 | L-EVAL-RULER | closed | feat | 金标评测尺子修正: 候选池 50 -> 父单聚合 -> 前 5, 并封装为 `logbook eval` 子命令 | 本次提交 | 旧脚本先取 5 条再聚合, 同父多片挤占名额导致 recall@5 失真; 新增 `logbook/evaluation.py` 纯函数核心 (可注入嵌入), CLI 与 scripts/eval_retrieval.py 共用; 失败归因分 embedding_degraded/no_candidates/miss_out_of_pool/ranked_low; 修正后整篇基线 recall@5=0.70 / MRR@5=0.4917 (原 0.60/0.4167 为尺子失真) (DEV-2026-12-03-09) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
-| L-VALIDITY | closed | feat | 时效加权: 已废止/已失效法规降权 0.85, 仅对法规数据集生效 | 本次提交 | 依据 payload 既有 validity/abolish_date 列, 在融合与聚合后按系数折算可解释分数; 切片脚本同步继承父单时效字段 (父单零修改), 使条款级检索同样生效; 可通过 LOGBOOK_VALIDITY_PENALTY 调整 (DEV-2026-12-03-10) |
+| L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |
 | L-RLS-SSOT | closed | refactor | RLS 策略收敛迁移单点: db.py 只做断言, 缺失即报错, doctor 暴露一致性 | 本次提交 | 删除 db.py 内置的 DROP/CREATE POLICY 逻辑, 改为启动断言 4 条策略齐全 (缺失抛 RuntimeError 指向 migrate up); doctor 增加 RLS 巡检行; 与迁移 13/19 双写隐患彻底消除 (DEV-2026-12-03-12) |
 | L-RERANK | closed | feat | 可选精排通道: 候选池 -> xop3qwen8breranker -> 0.4*原分 + 0.6*精排分 | 本次提交 | 新增 `logbook/rerank.py` (OpenAI 风格 /v2/rerank), 密钥仅读 RERANK_API_KEY 环境变量; 未配置/超时/异常一律保留原顺序并在响应 rerank=false 回显; record_search 增 rerank 开关; 4 项离线单测 (MockTransport); 生效前需先轮换泄露过的一次性密钥 (DEV-2026-12-03-13) |
@@ -179,6 +179,18 @@
 
 - 删除 `db.py` 内置的策略 DROP/CREATE, 改为启动断言 4 条策略齐全 (缺失即 `RuntimeError` 指向 `migrate up`), doctor 增巡检行 → 迁移 13/19 是唯一写入方。
 - 新增可选精排 (`logbook/rerank.py`): 候选 → `/v2/rerank` → `0.4*原分 + 0.6*精排分`; 未配置密钥/异常一律保留原顺序; 密钥只读 `RERANK_API_KEY`。
+
+**5.1 生产未部署时的真实数据测量 (方法 + 结论)**
+
+部署前无法调用新检索, 于是用"反解查询向量"的办法在本地备份库上复现:
+
+1. 经 SSH MCP 对每条金标取 Top 800 (`limit=100` 分页), 得到生产环境真实余弦分;
+2. 用备份库中对应文号的 768 维向量做最小二乘, 反解查询向量; 留出 20% 交叉验证: **最大绝对误差 ≤0.0093, 相关系数 ≥0.997**;
+3. 以反解向量调用本地 `run_eval`, 先验证 legacy 结果与生产完全一致 (0.70 / 0.4917), 证明该方法忠实, 再做策略对比。
+
+结论: 20 题金标上 `legacy` 与 `hybrid` 完全一致 (自然语言问句在 `simple` 分词下全文通道零命中, 融合退化为单通道);
+加入时效与权威性加权后 **recall@5 = 0.75, MRR@5 = 0.56**, 剩余 5 个失败中 2 条是期望文档不在候选池、3 条排名 8~23,
+均指向"整篇向量稀释"与"新旧版本混淆", 与切片+精排的判断一致。该测量为策略对比用, 最终验收仍以部署后实测为准。
 
 **6. 验证**
 

@@ -35,6 +35,9 @@ HYBRID_RRF_K = 60
 HYBRID_POOL_MIN = 30
 HYBRID_POOL_FACTOR = 2
 HYBRID_POOL_MAX = 100
+# 通道权重: 中文 simple 分词召回较粗, 全文通道默认降权, 避免稀释向量排序
+HYBRID_VECTOR_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_VECTOR_WEIGHT", "1.0"))
+HYBRID_FULLTEXT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_FULLTEXT_WEIGHT", "0.5"))
 
 # 时效加权: 仅对法规类数据集生效, 依据 payload 中已采集的时效列
 VALIDITY_AWARE_DATASETS = {"tax_regulation", "tax_regulation_article"}
@@ -49,6 +52,8 @@ INVALID_VALIDITY = {
     "已失效",
 }
 VALIDITY_PENALTY = float(os.getenv("LOGBOOK_VALIDITY_PENALTY", "0.85"))
+# 权威性先验: effect_level='other' 多为政策指引/公报汇编 (派生解读), 正式发文优先
+AUTHORITY_PENALTY = float(os.getenv("LOGBOOK_AUTHORITY_PENALTY", "0.95"))
 
 
 class Database:
@@ -2144,6 +2149,7 @@ class Database:
                             if d["score"] < parsed_min_score:
                                 continue
                         results.append(d)
+                    results = self._apply_validity_boost(results, dataset_code)
                     return (results, "semantic_vector") if return_mode else results
 
                 # F-SEARCH-06: 该项目已建立向量，若语义向量检索 0 命中且 min_score >= 0.40，严禁静默穿透降级全文导致全文假命中
@@ -2205,6 +2211,7 @@ class Database:
                             if d["score"] < parsed_min_score:
                                 continue
                         results.append(d)
+                    results = self._apply_validity_boost(results, dataset_code)
                     return (results, "fulltext_fallback") if return_mode else results
 
             # 若调用方显式提供了 query_vector 或 query_text，在未命中任何单据时安全返回空列表，绝不 Fallthrough 倾泻全表单据
@@ -2249,10 +2256,34 @@ class Database:
         if abolish:
             try:
                 if date.fromisoformat(abolish[:10]) <= date.today():
-                    return VALIDITY_PENALTY
+                    return VALIDITY_PENALTY * Database._authority_factor(payload)
             except ValueError:
                 pass
+        return Database._authority_factor(payload)
+
+    @staticmethod
+    def _authority_factor(payload: dict | None) -> float:
+        """正式发文优先于政策指引/公报汇编 (effect_level='other')。"""
+        if not isinstance(payload, dict):
+            return 1.0
+        effect = str(payload.get("effect_level") or "").strip().lower()
+        if effect == "other":
+            return AUTHORITY_PENALTY
         return 1.0
+
+    def _apply_validity_boost(self, results: list[dict[str, Any]], dataset_code: str | None) -> list[dict[str, Any]]:
+        """法规数据集: 按时效系数折算分数并重排 (已废止/失效下沉)。"""
+        if not dataset_code or dataset_code.strip().lower() not in VALIDITY_AWARE_DATASETS:
+            return results
+        changed = False
+        for d in results:
+            factor = self._validity_factor(d.get("payload"))
+            if factor != 1.0:
+                d["score"] = round(float(d.get("score") or 0.0) * factor, 4)
+                changed = True
+        if changed:
+            results.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
+        return results
 
     async def _search_fused(
         self,
@@ -2317,7 +2348,8 @@ class Database:
                 fused[key] = entry
             entry["_scores"][channel] = max(value, entry["_scores"].get(channel, float("-inf")))
             entry["channels"].append(channel)
-            entry["rrf"] += 1.0 / (HYBRID_RRF_K + rank)
+            weight = HYBRID_VECTOR_WEIGHT if channel == "vector" else HYBRID_FULLTEXT_WEIGHT
+            entry["rrf"] += weight / (HYBRID_RRF_K + rank)
 
         async with self._pool.acquire() as conn:
             if wants_vector:
@@ -2384,19 +2416,27 @@ class Database:
 
         validity_aware = bool(dataset_code and dataset_code.strip().lower() in VALIDITY_AWARE_DATASETS)
         results: list[dict[str, Any]] = []
+        max_rrf = max((e["rrf"] for e in fused.values()), default=0.0) or 1.0
         for entry in fused.values():
             payload = entry.get("payload") or {}
             factor = self._validity_factor(payload) if validity_aware else 1.0
             best = max(entry["_scores"].values()) if entry["_scores"] else 0.0
             score = round(best * factor, 4)
             entry["score"] = score
-            entry["rank_score"] = round(entry["rrf"] * factor, 6)
+            # 归一化 RRF 仅在双通道融合时对外暴露; 单通道用可解释分数排序
+            entry["rank_score"] = (
+                round((entry["rrf"] / max_rrf) * factor, 6) if len(used_channels) >= 2 else None
+            )
             entry.pop("_scores", None)
             if min_score is not None and score < min_score:
                 continue
             results.append(entry)
 
-        results.sort(key=lambda r: (r.get("rank_score") or 0.0, r.get("score") or 0.0), reverse=True)
+        if len(used_channels) >= 2:
+            results.sort(key=lambda r: (r.get("rank_score") or 0.0, r.get("score") or 0.0), reverse=True)
+        else:
+            # 单通道时 RRF 只反映位次, 会与"分数×时效系数"打架; 直接按可解释分数排序
+            results.sort(key=lambda r: r.get("score") or 0.0, reverse=True)
         page = results[offset : offset + limit]
 
         if len(used_channels) >= 2:
