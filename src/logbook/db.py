@@ -1803,7 +1803,19 @@ class Database:
                         $1, $2, $3, $4,
                         $5, $6, $7, $8, $9,
                         $10, $11::jsonb, $12::vector, $13, $14
-                    );
+                    )
+                    ON CONFLICT (project_id, dataset_code, doc_no) DO UPDATE
+                    SET parent_id = EXCLUDED.parent_id,
+                        batch_id = COALESCE(EXCLUDED.batch_id, shared.records.batch_id),
+                        entity_name = COALESCE(EXCLUDED.entity_name, shared.records.entity_name),
+                        amount = EXCLUDED.amount,
+                        currency = EXCLUDED.currency,
+                        event_date = EXCLUDED.event_date,
+                        status = EXCLUDED.status,
+                        payload = EXCLUDED.payload,
+                        embedding = COALESCE(EXCLUDED.embedding, shared.records.embedding),
+                        updated_at = NOW()
+                    RETURNING (xmax = 0) AS inserted;
                 """
 
                 update_sql = """
@@ -1853,7 +1865,7 @@ class Database:
                         )
                         updated_cnt += 1
                     else:
-                        await conn.execute(
+                        res = await conn.fetchrow(
                             insert_sql,
                             r.project_id,
                             r.dataset_code,
@@ -1871,7 +1883,10 @@ class Database:
                             r.updated_at,
                             timeout=BULK_STATEMENT_TIMEOUT,
                         )
-                        inserted_cnt += 1
+                        if res and res["inserted"]:
+                            inserted_cnt += 1
+                        else:
+                            updated_cnt += 1
 
         return {"inserted": inserted_cnt, "updated": updated_cnt, "total": len(actual_records)}
 

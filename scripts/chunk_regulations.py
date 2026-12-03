@@ -137,7 +137,7 @@ def build_chunks(row, max_piece: int, min_piece: int) -> list[dict]:
         payload = json.loads(payload)
     body = payload.get("body") or payload.get("content") or payload.get("text") or ""
     text = _clean(body)
-    if len(text) <= min_piece * 8:  # 短文不切，保持整篇向量
+    if not text:
         return []
 
     result: list[dict] = []
@@ -226,7 +226,9 @@ async def main() -> int:
         if isinstance(payload, str):
             payload = json.loads(payload)
         body = _clean(payload.get("body") or payload.get("content") or payload.get("text") or "")
-        if len(body) <= max(args.min_chars, args.min_piece * 8):
+        # 仅按显式 --min-chars 过滤 (缺省 1200 跳过短文); 传 0 表示全部入库,
+        # 短文由 build_chunks 产出单片, 保证条款集是语料的完整索引。
+        if len(body) <= args.min_chars:
             stats.short_skipped += 1
             continue
 
