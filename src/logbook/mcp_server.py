@@ -225,7 +225,10 @@ def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:
     父单聚合必须在截断之前做: 先取足量候选, 聚合后再切 limit, 否则同一部法规的
     多个片段会挤占名额 (评测口径曾因此失真)。
     """
-    groups: dict[str, list[dict]] = {}
+    # 保持输入顺序: 上游已按融合分(hybrid)或相关度(legacy)排好序,
+    # 首个出现的片段即该父单的最佳位次; 再按分数重排会破坏融合顺序。
+    groups: dict[str, dict] = {}
+    order: list[str] = []
     for item in items:
         payload = item.get("payload") or {}
         if isinstance(payload, str):
@@ -236,17 +239,17 @@ def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:
         key = str((payload or {}).get("parent_doc_no") or item.get("doc_no") or item.get("id") or "")
         if not key:
             continue
-        groups.setdefault(key, []).append(item)
-
-    merged: list[dict] = []
-    for group in groups.values():
-        group.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
-        best = dict(group[0])
-        best["matched_chunks"] = len(group)
-        best["chunk_doc_nos"] = [g.get("doc_no") for g in group[:10]]
-        merged.append(best)
-    merged.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
-    return merged[: max(1, limit)]
+        entry = groups.get(key)
+        if entry is None:
+            entry = dict(item)
+            entry["matched_chunks"] = 0
+            entry["chunk_doc_nos"] = []
+            groups[key] = entry
+            order.append(key)
+        entry["matched_chunks"] += 1
+        if len(entry["chunk_doc_nos"]) < 10:
+            entry["chunk_doc_nos"].append(item.get("doc_no"))
+    return [groups[k] for k in order][: max(1, limit)]
 
 
 def project_fields(

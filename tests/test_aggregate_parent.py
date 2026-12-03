@@ -8,7 +8,8 @@ def _row(doc_no, score, parent=None):
     return {"id": doc_no, "doc_no": doc_no, "score": score, "payload": payload}
 
 
-def test_groups_by_parent_and_keeps_best_chunk():
+def test_groups_by_parent_preserves_input_order():
+    """上游已按融合分排序: 保留首个片段位次, 只累计命中片数。"""
     rows = [
         _row("A#A001", 0.72, "A"),
         _row("B#A001", 0.80, "B"),
@@ -16,9 +17,9 @@ def test_groups_by_parent_and_keeps_best_chunk():
         _row("A#A003", 0.65, "A"),
     ]
     out = aggregate_parent_hits(rows, limit=10)
-    assert [r["doc_no"] for r in out] == ["A#A002", "B#A001"]
+    assert [r["doc_no"] for r in out] == ["A#A001", "B#A001"]
     assert out[0]["matched_chunks"] == 3
-    assert out[0]["chunk_doc_nos"][:3] == ["A#A002", "A#A001", "A#A003"]
+    assert out[0]["chunk_doc_nos"][:3] == ["A#A001", "A#A002", "A#A003"]
     assert out[1]["matched_chunks"] == 1
 
 
