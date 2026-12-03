@@ -9,7 +9,7 @@
 
 ---
 
-## 一、任务台账 (86)
+## 一、任务台账 (87)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
@@ -32,6 +32,7 @@
 | L-TIMEOUT-60 | closed | fix | 命令超时缺省 20s→60s, 批量写入单语句 180s | 本次提交 | 生产切片实测: NAS 机械盘上单条记录 UPDATE 229ms (HNSW 维护), 200 行批量在 20s 默认超时下必挂 (已写入 110 片后 TimeoutError); 缺省放宽至 60s, 并在 bulk_upsert 的 INSERT/UPDATE 上显式 180s (LOGBOOK_BULK_TIMEOUT); 本次生产运行以 -e LOGBOOK_COMMAND_TIMEOUT=600 执行 (DEV-2026-12-03-33) |
 | L-CHUNK-ALL | closed | feat | 条款集补全为完整索引 (短文单片) + 批量 upsert 幂等加固 + 0.8.3 部署 | 本次提交 | 原设计只切长文, 条款集仅覆盖 37% 语料 (单查 recall@5=0.35); 改为短文也入集 (整篇即一片), 全量 16,330 片 (5,056 父单), 3,862 新片已全部向量化; bulk insert 改 ON CONFLICT DO UPDATE 消除唯一键竞态; 部署 0.8.3 并实测: 条款集 recall@5=0.80 / MRR@5=0.5767, 整篇 0.75/0.56, 整篇+条款合并不优于条款单查 (0.80/0.5558) (DEV-2026-12-03-34) |
 | L-DEFAULT-ARTICLE | closed | feat | 默认检索面切到条款集 (taxbase) + 聚合返回法规号, 部署 0.8.4/0.8.5 | 本次提交 | `record_search` 不传 dataset 时解析为 `tax_regulation_article` 并自动父单聚合 (DEFAULT_PROJECT_DATASETS, 4 项单测); 0.8.5 起聚合结果对外 `doc_no` 为父法规号, 片段号保留在 `chunk_doc_nos`; 实测默认调用返回 dataset=tax_regulation_article / aggregated=true / 5 条法规号; compose 预留 RERANK_API_KEY/ENDPOINT/MODEL 注入点 (当前 key 为空, rerank 关闭) (DEV-2026-12-03-35) |
+| L-RERANK-EVAL | closed | audit | 精排实测为负收益, 保持默认关闭 | 本次提交 | 密钥注入 NAS .env 并重启后 (0.8.7), 金标扫描: 纯精排 (w=0) recall@5=0.70/MRR=0.4408; w=0.2 → 0.70/0.5142; w=0.4 → 0.75/0.52; 均低于不开启时的 0.80/0.5767, 且 #7 从第 1 掉到第 13。结论: 该 rerank 模型不适合本语料/问句组合, rerank 保持可选但默认关闭; 权重可由 RERANK_VECTOR_WEIGHT 调整 (DEV-2026-12-03-36) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
 | L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |

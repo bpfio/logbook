@@ -265,11 +265,12 @@ def export_cmd(project: str, output: str):
 @click.option("--min-score", default=None, type=float, help="检索期相似度门限 (缺省不截断)")
 @click.option("--threshold", default=0.4, show_default=True, type=float, help="统计达标排名的分数门限")
 @click.option("--search-mode", default=None, help="检索模式: legacy(缺省)/hybrid/semantic/fulltext")
+@click.option("--rerank/--no-rerank", default=False, help="对候选做精排 (需 RERANK_API_KEY)")
 @click.option("--min-recall", default=None, type=float, help="验收阈值: recall@top 下限 (未达标退出码 3)")
 @click.option("--min-mrr", default=None, type=float, help="验收阈值: MRR@top 下限 (未达标退出码 3)")
 @click.option("--report", default=None, help="把完整 JSON 报告写入指定路径")
 @click.option("--json", "as_json", is_flag=True, help="只输出原始 JSON")
-def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_score, threshold, search_mode, min_recall, min_mrr, report, as_json):
+def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_score, threshold, search_mode, rerank, min_recall, min_mrr, report, as_json):
     """金标检索评测: 先取候选池, 再聚合父单, 最后截前 N 条计算 recall / MRR。"""
     import json as _json
     from .evaluation import run_eval
@@ -285,6 +286,7 @@ def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_sc
             min_score=min_score,
             threshold=threshold,
             search_mode=search_mode,
+            rerank=rerank,
         )
         if report:
             out = os.path.expanduser(report)

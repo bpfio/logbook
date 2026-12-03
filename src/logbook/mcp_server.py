@@ -34,7 +34,7 @@ from .models import (
 from .sanitizer import sanitize_text
 from .time_sync import get_beijing_now, format_beijing
 from .vector import get_embedding, is_semantic_embedding
-from .rerank import rerank_texts
+from .rerank import apply_rerank
 from .converter import export_devlog_markdown
 from .negotiation import validate_and_negotiate_project, ProjectNegotiationError
 from .errors import tool_error, ToolError, pg_tool_error
@@ -1972,35 +1972,7 @@ async def record_search(
 
     rerank_applied = False
     if rerank and items_list:
-        documents = []
-        for d in items_list:
-            payload = d.get("payload") or {}
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except json.JSONDecodeError:
-                    payload = {}
-            text = (
-                payload.get("text")
-                or payload.get("body")
-                or payload.get("title")
-                or d.get("doc_no")
-                or ""
-            )
-            documents.append(str(text))
-        ranked = await rerank_texts(s_query, documents, top_n=len(documents))
-        if ranked:
-            rerank_applied = True
-            blended = []
-            for idx, relevance in ranked:
-                item = items_list[idx]
-                base = float(item.get("score") or 0.0)
-                item["vector_score"] = round(base, 4)
-                item["rerank_score"] = round(relevance, 4)
-                item["score"] = round(0.4 * base + 0.6 * relevance, 4)
-                blended.append(item)
-            blended.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
-            items_list = blended
+        items_list, rerank_applied = await apply_rerank(items_list, s_query)
 
     items = project_fields(items_list, fields, valid_keys=VALID_RECORD_FIELDS)
     return {

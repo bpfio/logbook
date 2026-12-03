@@ -151,9 +151,12 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 
 ## 十六、待办
 
-1. **rerank 密钥**：容器环境已预留 `RERANK_API_KEY`（当前为空），需在 NAS `.env` 填入轮换后的新 key 并重启；随后用 `record_search(rerank=true)` 复测，预期 MRR 过 0.6。
+1. **精排已试并否决**：密钥已注入 NAS `.env`（0.8.7 起 `rerank_available=True`），但金标实测为负收益——
+   纯精排 0.70/0.4408、w=0.2 → 0.70/0.5142、w=0.4 → 0.75/0.52，均低于不开启的 **0.80/0.5767**。
+   故 `rerank` 保持可选、默认关闭；权重经 `RERANK_VECTOR_WEIGHT` 可调，换模型后可重测。
 2. 补 2 条缺向量记录（`PROBE-ALIAS-TEST` 探针残留 + 2026 铁路电子发票公告）。
 3. 架构改进（下一版）：把**切分挪进入库路径**（写时切、异步向量化），避免"事后回填 + 覆盖漂移"。
+4. 密钥轮换：`RERANK_API_KEY` 曾在对话中明文出现，虽已按要求注入，仍建议在讯飞控制台轮换后替换。
 
 ## 十七、回滚
 

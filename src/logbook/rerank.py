@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -91,3 +92,52 @@ async def rerank_texts(
         return None
     scored.sort(key=lambda x: x[1], reverse=True)
     return scored
+
+
+async def apply_rerank(
+    items: list[dict],
+    query: str,
+    vector_weight: float | None = None,
+) -> tuple[list[dict], bool]:
+    """对候选做精排并按 `vector_weight*原分 + (1-vector_weight)*精排分` 重排。
+
+    未配置密钥或精排失败时原样返回 (applied=False), 不丢结果。
+    """
+    if not items:
+        return items, False
+    if vector_weight is None:
+        try:
+            vector_weight = float(os.getenv("RERANK_VECTOR_WEIGHT", "0.4"))
+        except ValueError:
+            vector_weight = 0.4
+    documents = []
+    for d in items:
+        payload = d.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                payload = {}
+        text = (
+            payload.get("text")
+            or payload.get("body")
+            or payload.get("title")
+            or d.get("doc_no")
+            or ""
+        )
+        documents.append(str(text))
+
+    ranked = await rerank_texts(query, documents, top_n=len(documents))
+    if not ranked:
+        return items, False
+
+    blended: list[dict] = []
+    for idx, relevance in ranked:
+        item = dict(items[idx])
+        base = float(item.get("score") or 0.0)
+        item["vector_score"] = round(base, 4)
+        item["rerank_score"] = round(relevance, 4)
+        item["score"] = round(vector_weight * base + (1 - vector_weight) * relevance, 4)
+        blended.append(item)
+    blended.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
+    return blended, True

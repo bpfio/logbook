@@ -91,6 +91,7 @@ def aggregate_candidates(
                     "key": key,
                     "chunk_doc_no": doc_no if aggregate_parent else None,
                     "score": score,
+                    "payload": payload,
                     "rank_score": rank_score,
                     "hits": 1,
                 }
@@ -205,6 +206,7 @@ async def run_eval(
     min_score: float | None = None,
     threshold: float = 0.4,
     search_mode: str | None = None,
+    rerank: bool = False,
     embed: EmbedFn | None = None,
 ) -> dict[str, Any]:
     """执行金标评测。embed 可注入 (测试用), 默认走真实嵌入网关。"""
@@ -250,6 +252,18 @@ async def run_eval(
         )
 
         pool = aggregate_candidates(rows, aggregate_parent=aggregate_parent)
+        reranked = False
+        if rerank and pool:
+            from .rerank import apply_rerank
+
+            items = [
+                {"doc_no": c["key"], "payload": c.get("payload") or {}, "score": c["score"]}
+                for c in pool
+            ]
+            items, reranked = await apply_rerank(items, item["query"])
+            if reranked:
+                order = {it["doc_no"]: i for i, it in enumerate(items)}
+                pool.sort(key=lambda c: order.get(c["key"], 10**6))
         rank = _rank_of(pool, item["expect_doc_no"])
         detail: dict[str, Any] = {
             "id": item.get("id"),
@@ -262,6 +276,7 @@ async def run_eval(
                 for c in pool[:top]
             ],
             "mode": mode,
+            "reranked": reranked,
             "embedding_source": source,
             "expect_state": expect_states.get(item["expect_doc_no"]),
             "latency_ms": int((time.perf_counter() - started) * 1000),
@@ -285,6 +300,7 @@ async def run_eval(
         "min_score": min_score,
         "threshold": threshold,
         "search_mode": search_mode,
+        "rerank": rerank,
         "embedding_sources": embedding_sources,
         **metrics,
         "failures": {
