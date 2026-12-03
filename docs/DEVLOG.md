@@ -13,7 +13,7 @@
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
-| L-DOCNO-KEYWORD | closed | fix | 文号精确通道 + 中文关键词子串召回; hybrid 转为默认检索模式 (0.8.8) | 本次提交 | 三处默认值 legacy→hybrid (db/mcp/eval); 全文权重 0.5→1.0 (对称 RRF): 实测 0.5 时"财税〔2019〕13号"目标掉出前 10, 1.0 仅到第 2, 故新增 docno 精确通道 (权重 3.0, btree 等值/前缀 + 括号全半角归一) 稳定第 1; 中文 simple 分词把整句当一个 lexeme, AND 语义下"小微企业 增值税 免税"恒为 0 命中 → 空格分隔关键词改 strpos 子串 OR (得分=命中词占比), 自然语言整句不触发该通道; 金标 20 题 recall@5=0.80 / MRR@5=0.5767 不变; gate 5/5 全绿 (DEV-2026-12-03-37) |
+| L-DOCNO-KEYWORD | closed | fix | 文号精确通道 + 多关键词覆盖度加成; hybrid 转为默认检索模式 (0.8.8) | 本次提交 | 三处默认值 legacy→hybrid (db/mcp/eval); 全文权重 0.5→1.0 (对称 RRF): 实测 0.5 时"财税〔2019〕13号"目标掉出前 10, 1.0 仅到第 2, 故新增 docno 精确通道 (权重 3.0, btree 等值/前缀 + 括号全半角归一) 稳定第 1; 中文 simple 分词把整句当一个 lexeme, 空格分隔多关键词在全文通道恒 0 命中 → 改为在已召回候选 (≤100 行) 内按命中词占比加成排序 (LOGBOOK_HYBRID_KEYWORD_BOOST, 缺省 0.15), 零额外 I/O; 金标 20 题 recall@5=0.80 / MRR@5=0.5767 不变; gate 5/5 全绿 (DEV-2026-12-03-37) |
 | L-EVAL-RULER | closed | feat | 金标评测尺子修正: 候选池 50 -> 父单聚合 -> 前 5, 并封装为 `logbook eval` 子命令 | 本次提交 | 旧脚本先取 5 条再聚合, 同父多片挤占名额导致 recall@5 失真; 新增 `logbook/evaluation.py` 纯函数核心 (可注入嵌入), CLI 与 scripts/eval_retrieval.py 共用; 失败归因分 embedding_degraded/no_candidates/miss_out_of_pool/ranked_low; 修正后整篇基线 recall@5=0.70 / MRR@5=0.4917 (原 0.60/0.4167 为尺子失真) (DEV-2026-12-03-09) |
 | L-CHUNK-RUNBOOK | closed | docs | 全量切片执行手册 + 切片脚本改动后复核 (12,468 片) | 本次提交 | docs/CHUNK_FULL_RUNBOOK.md: 前置备份/干跑/写库/核验 SQL/向量化断点续跑/回滚/停止条件; 改动(切片继承父单时效字段)后重跑 dry-run 复核: 5,057 父单 / 3,200 短文跳过 / 1,857 需切 / 12,468 片 / 平均 641.8 字 / 重复 0; 抽样 财税〔2019〕13号#A001 payload 已含 validity/effect_level 等字段 (DEV-2026-12-03-16) |
 | L-CHUNK-SCHEMA | closed | fix | 切片数据集契约补齐时效字段, 消除"写了但契约没声明"的隐患 | 本次提交 | CHUNK_SCHEMA 增补 validity/validity_raw/validity_review_status/abolish_date/effect_level/effect_level_raw 六个字符串属性; 本地 `--ids --apply` 实测 2 片写入成功且 payload 带 validity=in_force/effect_level=caishui_document; 顺带确认: 当前 upsert 仅在 patch 分支做 Schema 校验, 纯新增/批量写入未强制 (另立观察项, 未改) (DEV-2026-12-03-18) |
@@ -109,10 +109,11 @@
 
 ---
 
-## 二、发现台账 (47)
+## 二、发现台账 (48)
 
 | ID | 来源 | 级别 | 状态 | 处置 | 备注 |
 |---|---|---|---|---|---|
+| F-OOM-REWRITE | 部署实测 | P1 | fixed | 为关键词子串召回加的 `search_text` 生成列需要整表重写 + 重建 HNSW 索引, 在 128MB 内存上限的 postgres 容器内被 OOM 杀掉 (signal 9), 触发崩溃恢复 (~40s) | 立即取消该 DDL 并回退方案: 关键词改为"已召回候选内覆盖度加权"(零额外 I/O); 恢复后核验 5057 父单 / 16330 片 / 16330 向量全部完好, 无 search_text 列残留; 教训: 该宿主缓存仅 128MB, 任何全表扫描或大 DDL 都不能进检索热路径 (DEV-2026-12-03-38) |
 | F-DATA-NOVEC | 金标评测 | P1 | open | 2 条 tax_regulation 记录 embedding 为空: `PROBE-ALIAS-TEST`(测试残留) 与 `国家税务总局 中国国家铁路集团有限公司公告2026年第22号`(金标 #17 期望文档) | 无向量的记录永远无法被语义召回, #17 的失败属数据缺口而非排序问题; 待生产窗口内重嵌入并清理探针记录 (DEV-2026-12-03-21) |
 | F-GOLD-RECENCY | 金标评测 | P2 | open | 金标 #9 仅差 0.007 进前五; 加"时效意图"(查询含最新/现行)近因加成后 recall@5 可达 0.80 / MRR 0.61 | 20 条金标中仅 1 条含时效意图, 该提升无法与过拟合区分, 故未采纳; 先扩充时效意图金标再评估 (DEV-2026-12-03-21) |
 | F-SCHEMA-GAP | 代码审计 | P2 | open | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | 未改动 (会改变生产写入行为); 改契约时须手工保证 payload 与 schema 一致, 已记入 AGENT_MEMORY (DEV-2026-12-03-18) |

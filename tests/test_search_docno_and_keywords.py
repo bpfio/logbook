@@ -1,15 +1,16 @@
-"""文号精确通道与多关键词 OR 全文召回测试。
+"""文号精确通道与多关键词覆盖度加权测试。
 
 覆盖两个真实缺陷:
 1. 文号查询在混合检索中被向量近邻挤到看不见;
-2. 中文 simple 分词整句成一个 lexeme, AND 语义让多关键词查询几乎必然 0 命中。
+2. 中文 simple 分词整句成一个 lexeme, 全文通道对空格分隔的多关键词近乎失效,
+   改在已召回候选内按命中词占比加权 (不做全库子串扫描)。
 """
 
 import uuid
 
 import pytest
 
-from logbook.db import db, doc_number_variants, looks_like_doc_number
+from logbook.db import db, doc_number_variants, keyword_tokens, looks_like_doc_number
 from logbook.models import DataRecord
 
 PROJECT = "test_proj"
@@ -43,6 +44,12 @@ def test_doc_number_variants_normalizes_brackets_and_spaces():
     assert "财税〔2019〕13号" in variants
     assert len(variants) == len(set(variants))
     assert doc_number_variants("   ") == []
+
+
+def test_keyword_tokens_only_for_spaced_queries():
+    assert keyword_tokens("小微企业 增值税 免税") == ["小微企业", "增值税", "免税"]
+    assert keyword_tokens("小微企业月销售额多少以下免征增值税") == []
+    assert keyword_tokens("a 增值税") == []
 
 
 async def _seed_docno() -> tuple[str, str]:
@@ -111,8 +118,8 @@ async def test_docno_query_ranks_exact_document_first():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_multi_keyword_query_uses_or_semantics():
-    """AND 语义下三个词几乎不可能落在同一片段; OR 语义必须能召回。"""
+async def test_multi_keyword_query_boosts_keyword_coverage():
+    """同余弦分数下, 命中更多关键词的候选必须排前面。"""
     await db.connect()
     spool = await db._acquire_system()
     tag = uuid.uuid4().hex[:4]
@@ -139,18 +146,20 @@ async def test_multi_keyword_query_uses_or_semantics():
                 doc_no=f"KW-{tag}-02",
                 entity_name="测试机关",
                 payload={"title": "免税政策", "body": "小微企业免征增值税政策。"},
-                embedding=_unit(21),
+                embedding=_unit(20),
             ),
         ]
     )
     rows, mode = await db.search_records(
         project_id=PROJECT,
         dataset_code=DATASET,
+        query_vector=_unit(20),
         query_text="小微企业 免税 增值税",
-        limit=10,
+        limit=5,
         return_mode=True,
-        search_mode="fulltext",
     )
     docs = [r["doc_no"] for r in rows if r["doc_no"].startswith(f"KW-{tag}-")]
-    assert docs, "多关键词 OR 检索必须有命中 (AND 语义下为 0)"
-    assert mode == "fulltext_fallback"
+    assert docs[:2] == [f"KW-{tag}-02", f"KW-{tag}-01"], f"关键词覆盖度高的应排前: {docs}"
+    by_doc = {r["doc_no"]: r for r in rows}
+    assert by_doc[f"KW-{tag}-02"]["keyword_coverage"] > by_doc[f"KW-{tag}-01"]["keyword_coverage"]
+    assert mode in ("semantic_vector", "hybrid_rrf")

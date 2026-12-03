@@ -41,6 +41,8 @@ HYBRID_VECTOR_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_VECTOR_WEIGHT", "1.0"))
 HYBRID_FULLTEXT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_FULLTEXT_WEIGHT", "1.0"))
 # 文号精确通道: 结构化标识符查询 (如 财税〔2019〕13号) 必须压过语义近邻
 HYBRID_EXACT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_EXACT_WEIGHT", "3.0"))
+# 关键词覆盖度加成: 空格分隔查询在已召回候选内按命中词占比微调排序 (零额外 I/O)
+HYBRID_KEYWORD_BOOST = float(os.getenv("LOGBOOK_HYBRID_KEYWORD_BOOST", "0.15"))
 
 # 结构化文号特征: 年份方括号、第 N 号、〔…〕 包裹
 DOCNO_IDENTIFIER_RE = re.compile(r"[〔\[【（(]\s*(?:19|20)\d{2}\s*[〕\]】）)]|第\s*\d+\s*号")
@@ -2501,71 +2503,56 @@ class Database:
                         merge(row, "vector", rank, float(row["score"]))
 
             if wants_text:
+                params = list(base_params)
+                conditions = list(base_conditions)
                 q_text = query_text.strip()
-                tokens = keyword_tokens(q_text)
-                if tokens:
-                    # 关键词式查询 (空格分隔): 中文 simple 分词不切词, tsvector 只认整句,
-                    # 改用子串 OR 召回, 得分 = 命中词占比, 天然落在 (0, 1]。
-                    # search_text 是迁移 20 落盘的生成列 (文号+机关+payload), 避免逐行 JSONB 转文本
-                    content_expr = "search_text"
-                    params = list(base_params)
-                    conditions = list(base_conditions)
-                    match_terms: list[str] = []
-                    hit_terms: list[str] = []
-                    for token in tokens:
-                        params.append(token)
-                        idx = len(params)
-                        match_terms.append(f"strpos({content_expr}, ${idx}) > 0")
-                        hit_terms.append(f"CASE WHEN strpos({content_expr}, ${idx}) > 0 THEN 1 ELSE 0 END")
-                    params.append(pool)
-                    lim_idx = len(params)
-                    hits_expr = " + ".join(hit_terms)
-                    sql = f"""
-                        SELECT id, project_id, dataset_code, parent_id, batch_id,
-                               doc_no, entity_name, amount, currency, event_date,
-                               status, payload, created_at, updated_at,
-                               ({hits_expr})::float8 / {len(match_terms)} AS score
-                        FROM shared.records
-                        WHERE {' AND '.join(conditions)} AND ({' OR '.join(match_terms)})
-                        ORDER BY score DESC, length({content_expr}) ASC, id ASC
-                        LIMIT ${lim_idx};
-                    """
-                else:
-                    params = list(base_params)
-                    conditions = list(base_conditions)
-                    params.append(q_text)
-                    q_idx = len(params)
-                    params.append(pool)
-                    lim_idx = len(params)
-                    sql = f"""
-                        SELECT id, project_id, dataset_code, parent_id, batch_id,
-                               doc_no, entity_name, amount, currency, event_date,
-                               status, payload, created_at, updated_at,
-                               ts_rank_cd(tsv_content, plainto_tsquery('simple', ${q_idx})) AS score
-                        FROM shared.records
-                        WHERE {' AND '.join(conditions)}
-                          AND tsv_content @@ plainto_tsquery('simple', ${q_idx})
-                        ORDER BY score DESC, event_date DESC, id DESC
-                        LIMIT ${lim_idx};
-                    """
+                params.append(q_text)
+                q_idx = len(params)
+                params.append(pool)
+                lim_idx = len(params)
+                sql = f"""
+                    SELECT id, project_id, dataset_code, parent_id, batch_id,
+                           doc_no, entity_name, amount, currency, event_date,
+                           status, payload, created_at, updated_at,
+                           ts_rank_cd(tsv_content, plainto_tsquery('simple', ${q_idx})) AS score
+                    FROM shared.records
+                    WHERE {' AND '.join(conditions)}
+                      AND tsv_content @@ plainto_tsquery('simple', ${q_idx})
+                    ORDER BY score DESC, event_date DESC, id DESC
+                    LIMIT ${lim_idx};
+                """
                 rows = await conn.fetch(sql, *params)
                 if rows:
                     used_channels.append("fulltext")
                 for rank, row in enumerate(rows, start=1):
                     raw = float(row["score"])
-                    # 关键词通道已是 0~1 的命中占比; ts_rank 需单调归一化到 [0,1)
-                    value = raw if tokens else raw / (1.0 + raw)
-                    merge(row, "fulltext", rank, value)
+                    merge(row, "fulltext", rank, raw / (1.0 + raw))
 
         validity_aware = bool(dataset_code and dataset_code.strip().lower() in VALIDITY_AWARE_DATASETS)
         results: list[dict[str, Any]] = []
         max_rrf = max((e["rrf"] for e in fused.values()), default=0.0) or 1.0
+        # 空格分隔的多关键词查询: 在已召回候选内按"命中词占比"微调排序。
+        # 中文 simple 分词不切词, 全库子串扫描在这台 NAS 上要 2-4 秒 (128MB 缓存装不下),
+        # 故不做二次全表扫描, 只对候选池 (<=100 行) 做覆盖度打分, 额外 I/O 为零。
+        kw_tokens = keyword_tokens(query_text) if (query_text and wants_text) else []
         for entry in fused.values():
             payload = entry.get("payload") or {}
             factor = self._validity_factor(payload) if validity_aware else 1.0
             best = max(entry["_scores"].values()) if entry["_scores"] else 0.0
             score = round(best * factor, 4)
             entry["score"] = score
+            coverage = 0.0
+            if kw_tokens:
+                haystack = " ".join(
+                    [
+                        str(entry.get("doc_no") or ""),
+                        str(entry.get("entity_name") or ""),
+                        json.dumps(payload, ensure_ascii=False),
+                    ]
+                )
+                coverage = sum(1 for token in kw_tokens if token in haystack) / len(kw_tokens)
+                entry["keyword_coverage"] = round(coverage, 3)
+            entry["_boost"] = HYBRID_KEYWORD_BOOST * coverage
             # 归一化 RRF 仅在双通道融合时对外暴露; 单通道用可解释分数排序
             entry["rank_score"] = (
                 round((entry["rrf"] / max_rrf) * factor, 6) if len(used_channels) >= 2 else None
@@ -2585,10 +2572,15 @@ class Database:
 
         channels_used = list(dict.fromkeys(used_channels))
         if len(channels_used) >= 2:
-            results.sort(key=lambda r: (r.get("rank_score") or 0.0, r.get("score") or 0.0), reverse=True)
+            results.sort(
+                key=lambda r: ((r.get("rank_score") or 0.0) + r.get("_boost", 0.0), r.get("score") or 0.0),
+                reverse=True,
+            )
         else:
             # 单通道时 RRF 只反映位次, 会与"分数×时效系数"打架; 直接按可解释分数排序
-            results.sort(key=lambda r: r.get("score") or 0.0, reverse=True)
+            results.sort(key=lambda r: (r.get("score") or 0.0) + r.get("_boost", 0.0), reverse=True)
+        for entry in results:
+            entry.pop("_boost", None)
         page = results[offset : offset + limit]
 
         if len(channels_used) >= 2:
