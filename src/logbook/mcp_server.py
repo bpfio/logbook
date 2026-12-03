@@ -1867,6 +1867,7 @@ async def record_search(
       未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
     - aggregate_parent: 可选父单聚合。条款数据集 (tax_regulation_article) 按 payload.parent_doc_no
       合并同一部法规的多个片段, 保留最高分片段并回显 matched_chunks; 内部会先放大候选池再截断。
+      注意: 该模式下 offset 作用于聚合前的片段池, 翻页请在聚合结果上自行切片。
     """
     proj = await validate_and_negotiate_project(project, is_write=False)
 
