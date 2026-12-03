@@ -40,6 +40,13 @@ CHUNK_SCHEMA = {
         "effective_date": {"type": "string"},
         "char_start": {"type": "integer"},
         "char_end": {"type": "integer"},
+        # 继承自父单的时效字段 (父单零修改, 供条款级时效加权使用)
+        "validity": {"type": "string"},
+        "validity_raw": {"type": "string"},
+        "validity_review_status": {"type": "string"},
+        "abolish_date": {"type": "string"},
+        "effect_level": {"type": "string"},
+        "effect_level_raw": {"type": "string"},
     },
     "required": ["law_title", "article_no", "text", "parent_doc_no"],
     "additionalProperties": False,

@@ -108,6 +108,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 评测 recall 被"尺子"压低 | 聚合前按 5 条截断，同父多片挤占名额，recall@5 实际是 recall@2 | 候选池与展示位分离（`evaluation.py`），聚合后再截断 |
 | MCP 长连接空闲后首调失败 | 客户端会话断开，服务端本身正常（stdout 为纯 JSON-RPC） | 改用短连接通道（`scripts/eval_remote.py`）或给 SSH 配 `ServerAliveInterval` |
 | 部署前无法测新检索 | 缺生产密钥/未部署，本地算不出查询向量 | 用生产 Top800 真实得分 + 备份库向量最小二乘反解查询向量（留出验证 err≤0.01），本地复现检索做策略对比 |
+| 数据集 Schema 形同虚设 | `validate_payload_schema` 只在 `is_patch=True` 分支调用，纯新增/批量写入不校验，`additionalProperties:false` 拦不住脏字段 | 已知缺口（DEV-2026-12-03-18），改契约时仍需手动保证 payload 与 schema 一致 |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 
