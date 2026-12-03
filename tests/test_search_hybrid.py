@@ -32,7 +32,8 @@ async def _seed():
     async with spool.acquire() as conn:
         await conn.execute(
             "DELETE FROM shared.records WHERE project_id = $1 AND dataset_code = $2 "
-            "AND (doc_no LIKE '法规-%' OR doc_no LIKE '旧公告-%' OR doc_no LIKE '税总货劳函%')",
+            "AND (doc_no LIKE '法规-%' OR doc_no LIKE '旧公告-%' "
+            "OR doc_no LIKE '税总货劳函%' OR doc_no LIKE 'ZZTEST%')",
             PROJECT,
             DATASET,
         )
@@ -72,14 +73,22 @@ async def _seed():
                 },
                 embedding=_unit(0),
             ),
+            DataRecord(
+                project_id=PROJECT,
+                dataset_code=DATASET,
+                doc_no=f"ZZTEST-{tag[:4]}-9001",
+                entity_name="测试机关",
+                payload={"title": "ZZTEST", "body": "ZZTEST 精确文号命中样例。"},
+                embedding=_unit(500),
+            ),
         ]
     )
-    return current, abolished, doc_no_only
+    return current, abolished, doc_no_only, f"ZZTEST-{tag[:4]}-9001"
 
 
 @pytest.mark.asyncio
 async def test_hybrid_recovers_fulltext_only_hits_and_boosts_validity():
-    current, abolished, doc_no_only = await _seed()
+    current, abolished, doc_no_only, zztest = await _seed()
     query_vec = _unit(0)
 
     # 向量通道只取 2 条 (两条余弦=1.0 的记录), 纯全文命中的文号记录被挡在向量 Top-N 之外
@@ -124,7 +133,7 @@ async def test_hybrid_recovers_fulltext_only_hits_and_boosts_validity():
     assert text_mode == "fulltext_fallback"
     assert [r["doc_no"] for r in text_only] == [doc_no_only]
 
-    # min_score 过滤基于可解释分数: 已废止 0.85 分被 0.9 门限挡掉
+    # min_score 契约是余弦: 强命中保留, 纯向量弱命中(余弦≈0)被筛掉; 时效系数只影响排序
     strict = await db.search_records(
         project_id=PROJECT,
         dataset_code=DATASET,
@@ -133,7 +142,9 @@ async def test_hybrid_recovers_fulltext_only_hits_and_boosts_validity():
         min_score=0.9,
         search_mode="hybrid",
     )
-    assert abolished not in [r["doc_no"] for r in strict]
+    strict_docs = [r["doc_no"] for r in strict]
+    assert doc_no_only not in strict_docs
+    assert current in strict_docs
 
 
 @pytest.mark.asyncio
@@ -151,3 +162,24 @@ async def test_forced_semantic_without_vector_returns_empty_not_browse():
     )
     assert rows == []
     assert mode == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_min_score_filters_vector_but_not_exact_fulltext_hits():
+    """min_score 是余弦语义, 只约束向量通道; 文号精确命中不因分数不同量纲被筛掉。"""
+    _, _, doc_no_only, zztest = await _seed()
+    rows, mode = await db.search_records(
+        project_id=PROJECT,
+        dataset_code=DATASET,
+        query_vector=_unit(0),
+        query_text="ZZTEST",
+        limit=10,
+        min_score=0.9,
+        return_mode=True,
+        search_mode="hybrid",
+    )
+    docs = [r["doc_no"] for r in rows]
+    assert zztest in docs, f"精确文号命中不应被 min_score 过滤: {docs}"
+    assert mode in ("hybrid_rrf", "fulltext_fallback")
+    # 纯向量命中仍受约束: 余弦≈0 且无全文命中的记录不得返回
+    assert doc_no_only not in docs

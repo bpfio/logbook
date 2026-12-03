@@ -2431,9 +2431,17 @@ class Database:
             entry["rank_score"] = (
                 round((entry["rrf"] / max_rrf) * factor, 6) if len(used_channels) >= 2 else None
             )
+            raw_vec = entry["_scores"].get("vector")
+            if raw_vec is not None:
+                entry["vector_score"] = round(raw_vec, 4)
             entry.pop("_scores", None)
-            if min_score is not None and score < min_score:
-                continue
+            # min_score 契约是"余弦相似度", 只约束"纯向量命中";
+            # 命中全文通道的记录 (含文号精确匹配) 不受该阈值约束——两通道分数量纲不同,
+            # 套用 0.40 会把"文号精确命中"直接筛成 0 条。
+            if min_score is not None and "fulltext" not in entry["channels"]:
+                vec_score = entry.get("vector_score")
+                if vec_score is not None and vec_score < min_score:
+                    continue
             results.append(entry)
 
         if len(used_channels) >= 2:
