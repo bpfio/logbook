@@ -132,27 +132,6 @@ async def _require_admin(action: str) -> str | None:
     return identity
 
 
-async def _session_bootstrap():
-    """stdio/SSH 会话启动引导 (幂等): ACL 基座 + 账户注册与 PG 角色同步。
-
-    任一失败均降级 legacy 不降权模式 (与存量单用户行为一致), 不阻断服务启动。
-    """
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip()
-    if not identity:
-        return
-    try:
-        await db.ensure_acl_bootstrap()
-        await db.ensure_principal(identity)
-    except Exception as e:
-        print(f"[logbook] ACL bootstrap degraded to legacy mode: {type(e).__name__}: {e}", file=sys.stderr)
-    finally:
-        # 引导用连接不跨事件循环携带, 服务循环内按需重建
-        try:
-            await db.close()
-        except Exception:
-            pass
-
-
 def tool_shell(fn):
     """P0-2 结构化错误面: 工具体任何异常统一转 {isError, error_type, detail, ...}。
 
@@ -2196,64 +2175,6 @@ async def project_manage(
 
 @mcp.tool()
 @tool_shell
-async def group_manage(
-    action: Literal["upsert", "grant", "revoke", "add_member", "remove_member", "query_groups", "query_principals"],
-    group_name: str | None = None,
-    project: str | None = None,
-    agent_name: str | None = None,
-    description: str | None = None,
-) -> dict:
-    """【已冻结 · DEPRECATED】统一多租户权限群组、成员与 RBAC 赋权管理。
-
-    冻结决定 (2026-12-03): 生产 groups / project_groups / principal_groups 三表恒为空,
-    可见性收敛为"项目开放 + public_safe 特例"二值模型, 本工具只保留兼容,
-    不再新增能力。任何项目一旦挂组, 检索面会自动切回受限态 (RLS 逐行判定),
-    届时全文检索会失去 GIN 索引, 请先评估性能影响。
-
-    字段说明:
-    - action: 必填。
-      * 'upsert': 创建/修改群组
-      * 'grant': 将项目台账空间授权给群组
-      * 'revoke': 撤销群组对项目空间的访问权
-      * 'add_member': 向群组添加成员 Agent
-      * 'remove_member': 从群组移除成员 Agent
-      * 'query_groups': 查询群组清单
-      * 'query_principals': 查询账户身份画像
-    - group_name: 群组标识名称 (如 'finance-sec', 'tax-audit')。
-    - project: 关联项目代号。
-    - agent_name: 关联 Agent 账户名称 (如 'agy', 'zcode')。
-    - description: 群组职能简述。
-    """
-    if action == "upsert":
-        if not group_name:
-            return tool_error("INVALID_ARGUMENT", "action='upsert' 时 group_name 为必填项！", tool="group_manage")
-        return await group_record(group_name=group_name, description=description)
-    elif action == "grant":
-        if not group_name or not project:
-            return tool_error("INVALID_ARGUMENT", "action='grant' 时 group_name 与 project 为必填项！", tool="group_manage")
-        return await group_grant(group_name=group_name, project=project)
-    elif action == "revoke":
-        if not group_name or not project:
-            return tool_error("INVALID_ARGUMENT", "action='revoke' 时 group_name 与 project 为必填项！", tool="group_manage")
-        return await group_revoke(group_name=group_name, project=project)
-    elif action == "add_member":
-        if not group_name or not agent_name:
-            return tool_error("INVALID_ARGUMENT", "action='add_member' 时 group_name 与 agent_name 为必填项！", tool="group_manage")
-        return await group_member_add(group_name=group_name, agent_name=agent_name)
-    elif action == "remove_member":
-        if not group_name or not agent_name:
-            return tool_error("INVALID_ARGUMENT", "action='remove_member' 时 group_name 与 agent_name 为必填项！", tool="group_manage")
-        return await group_member_remove(group_name=group_name, agent_name=agent_name)
-    elif action == "query_groups":
-        return await group_query()
-    elif action == "query_principals":
-        return await principal_query()
-    else:
-        return tool_error("INVALID_ARGUMENT", f"未知 action: '{action}'", tool="group_manage")
-
-
-@mcp.tool()
-@tool_shell
 async def message_action(
     action: Literal["read", "archive", "unarchive"],
     message_id: int,
@@ -2391,7 +2312,6 @@ CORE_TOOL_NAMES = {
     "message_inbox",
     "message_action",
     "lease_manage",
-    "group_manage",
     "project_manage",
     "logbook_brief",
     "export_markdown",
@@ -2418,11 +2338,6 @@ async def warmup_embedding_probe() -> None:
 
 def run_stdio():
     """以 Stdio 模式运行 MCP Server。"""
-    import asyncio as _asyncio
-    try:
-        _asyncio.run(_session_bootstrap())
-    except Exception:
-        pass
     mcp.run()
 
 

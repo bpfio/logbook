@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (93)
+## 一、任务台账 (94)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-SINGLE-USER | closed | refactor | 0.9.0 单用户收口: 关闭 RLS、移除角色降权、下线群组工具 | 本次提交 | 目标明确为单用户/极简/高可靠后, 多用户 ACL 从"冻结"改为"下线": 迁移 21 对 6 张表 DISABLE ROW LEVEL SECURITY (devlogs/researches 已是视图, 按 relkind 守卫自动跳过, 可逆注释内置); db.py 删除 SET ROLE/模式切换/`refresh_acl_mode`/启动期 ACL 引导, schema 自愈不再 ENABLE RLS (此前它会把迁移 21 的效果悄悄改回去); 删除 group_manage 工具 (14→13) 与 `scripts/backfill_permissions.py`、多用户 ACL 测试; 新增 `tests/test_single_user_mode.py` (RLS 关闭 / 属主直连 / 20k 行命中 GIN); 真实备份彩排 19/20/21 全通, RLS=false, 查询 54–60ms 热 (恢复后未 ANALYZE 会 613ms, 已写入 restore_drill.sh); gate 6/6 全绿 (DEV-2026-12-03-45) |
 | L-DEPLOY-089-IMAGE | closed | verify | 0.8.9 镜像本地构建与镜像内迁移验证 | 本次提交 | `docker build -t logbook:0.8.9-rc .` 成功 (344MB, 与 0.8.8/0.8.7 同尺寸); 镜像内断言: `logbook.__version__=0.8.9`、`/app/sql/20_freeze_acl_mode.sql` 与金标 JSON 均存在; 用镜像本身执行部署时同款命令 `python -m logbook.migrate up` (--network host 连隔离库) 从空库应用 01–20 全部成功; 部署窗口只需 `docker save/load` + 同一命令, 无需临时装依赖 (DEV-2026-12-03-44) |
 | L-DEPLOY-089-REHEARSAL | closed | verify | 0.8.9 迁移在生产备份上彩排: 迁移链 + 真实数据索引效果 | 本次提交 | 用 `logbook_20261203_1045_pre_chunk.dump` (18 号迁移状态, 7,171 行) 恢复到隔离库后升级: migrate up 应用 19+20, 01–18 校验和全部匹配; `check_search_plan.py --min-rows 5000` 输出 acl_mode=open / current_user=logbook / gin_index=yes → PASS; 同一真实查询"契税": 旧路径 (SET ROLE+RLS) 894ms 走 idx_records_scope 扫 5,057 行, 新路径 8.6ms 走 idx_records_tsv 仅 26 候选 (~104x); 代码路径 db.search_records 123ms 且 channels=['fulltext']; 彩排库已销毁, 生产未触碰; 结论: 迁移链与收益在生产形态数据上成立, 可执行部署 (待批准) (DEV-2026-12-03-43) |
 | L-DEPLOY-089-PREP | closed | docs | 0.8.9 生产落地手册 + 迁移惰性实证 (待批准执行) | 本次提交 | docs/DEPLOY_089_RUNBOOK.md: 前置检查 (project_groups 必须为 0)/镜像构建与载入/迁移先行的上线顺序/五步验收 (schema_migrations=20, check_search_plan gin_index=yes, doctor 三项, 金标 0.80+0.5767, 关键词 <1s)/三级回滚/停止条件; 实证迁移 20 对 0.8.8 完全惰性: GUC 未设置时 `current_setting(...,true)` 为 NULL, `NULL OR acl_project_visible(...)` 与原表达式同值 (本地 SET ROLE 实测 guc_unset=t / legacy_expr=t / effective=t); 生产迁移与部署仍待用户批准 (DEV-2026-12-03-42) |

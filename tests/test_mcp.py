@@ -13,7 +13,6 @@ from logbook.mcp_server import (
     message_inbox,
     message_action,
     lease_manage,
-    group_manage,
     project_manage,
     brief,
     export_markdown,

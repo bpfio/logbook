@@ -496,15 +496,10 @@ async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holde
     import uvicorn
     from starlette.responses import JSONResponse
     from starlette.routing import Route
-    from logbook.mcp_server import mcp, _session_bootstrap, _SERVER_VERSION
+    from logbook.mcp_server import mcp, _SERVER_VERSION
 
     if not os.getenv("LOGBOOK_AGENT_ID"):
         os.environ["LOGBOOK_AGENT_ID"] = os.getenv("LOGBOOK_DEFAULT_AGENT_ID", "agy")
-
-    try:
-        await _session_bootstrap()
-    except Exception as e:
-        logger.warning(f"SSE session bootstrap notice: {e}")
 
     app = mcp.sse_app(
         sse_path="/sse",

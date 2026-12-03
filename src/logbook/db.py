@@ -140,14 +140,9 @@ class Database:
         self._async_locks: dict[str, asyncio.Lock] = {}
         self._messaging_schema_ensured: bool = False
         self._datasets_and_records_schema_ensured: bool = False
-        self._rls_verified: bool = False
         self._project_ready: set[str] = set()
         self._acl_bootstrapped: bool = False
         self._identity_active: bool = False
-        # 可见性模式 (冻结态): open = 无任何项目挂组, 数据面不降权;
-        # restricted = 存在项目挂组, 数据面 SET ROLE 走 RLS 逐行判定。
-        # 缺省 restricted 是安全侧缺省: 只有确认无挂组才放开。
-        self._acl_mode: str = "restricted"
 
     def _get_lock(self, name: str) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -227,26 +222,16 @@ class Database:
                 setattr(self, pool_attr, pool)
 
     async def _init_data_conn(self, conn: asyncpg.Connection):
-        """数据面连接降权: 会话身份绑定 (SET ROLE + logbook.agent GUC)。
+        """数据面连接初始化 (单用户模式): 定制计划 + 身份归属标注。
 
-        仅在身份引导 (ensure_principal) 成功后生效; 失败降级 legacy 不降权。
+        0.9.0 起不再 SET ROLE, 也不再启用 RLS: 单用户下可见性判定恒为真,
+        角色降权只会让全文检索失去 GIN 索引 (实测 47ms -> 970ms 热 / 13s 冷)。
+        `logbook.agent` 仍写入会话, 用于审计与归属, 不参与权限判定。
         """
         # HNSW 近邻查询必须走定制计划: 一旦 PG 切到通用计划, 向量排序会退化为
         # 全表扫描 (实测 5k 行 250ms -> 2.5ms)。该 GUC 与会话身份无关, 先行设置。
         await conn.execute("SET plan_cache_mode = force_custom_plan")
-        if self._acl_mode == "open":
-            # 冻结可见性参数面: 无任何项目挂组时, RLS 判定恒为真。
-            # 此时若仍 SET ROLE, 逐行函数会让全文检索放弃 idx_records_tsv 改走全扫
-            # (实测 47ms -> 970ms 热 / 13s 冷)。等价且更快的做法是直接以属主执行。
-            await conn.execute("SELECT set_config('logbook.acl_mode', 'open', false)")
-            if self.identity:
-                await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
-            return
-        if self._identity_active and self.data_role_name:
-            await conn.execute("SELECT set_config('role', $1, false)", self.data_role_name)
-            await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
-        elif self.identity:
-            # 有身份但未引导成功 (如无 CREATEROLE 权限): 保持 legacy 全通并记录
+        if self.identity:
             await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
 
     async def _reset_data_conn(self, conn: asyncpg.Connection):
@@ -256,12 +241,7 @@ class Database:
         变量清空 (角色保留但身份 GUC 丢失, RLS 语义被破坏); 此处改为归还时
         重新断言会话身份, 同时重置会话级 GUC 参数 (如 hnsw.ef_search, OPT-17)。
         """
-        if self._acl_mode == "open":
-            await conn.execute("SELECT set_config('logbook.acl_mode', 'open', false)")
-            if self.identity:
-                await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
-        elif self._identity_active and self.data_role_name:
-            await conn.execute("SELECT set_config('role', $1, false)", self.data_role_name)
+        if self.identity:
             await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
         try:
             await conn.execute("RESET hnsw.ef_search;")
@@ -660,27 +640,6 @@ class Database:
             for row in schemas:
                 await self._ensure_schema_open_grants(conn, row["nspname"])
         self._acl_bootstrapped = True
-        await self.refresh_acl_mode()
-
-    async def refresh_acl_mode(self) -> str:
-        """重算可见性模式 (挂组/摘组后必须调用)。
-
-        - open       : shared.project_groups 为空, 可见性判定恒为真,
-                       数据面以属主执行, RLS 不参与, 全文检索可命中 GIN 索引;
-        - restricted : 存在项目挂组, 数据面按身份 SET ROLE 走逐行判定。
-
-        模式写入连接 init 钩子, 切换模式必须换池, 故变化时关闭数据面池。
-        """
-        spool = await self._acquire_system()
-        async with spool.acquire() as conn:
-            grouped = await conn.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM shared.project_groups);"
-            )
-        mode = "restricted" if grouped else "open"
-        if mode != self._acl_mode:
-            await self.close()
-        self._acl_mode = mode
-        return mode
 
     async def ensure_principal(self, agent_name: str | None = None, is_admin: bool | None = None) -> dict:
         """注册/刷新账户并同步 PG 角色 (系统面, 幂等)。
@@ -833,8 +792,6 @@ class Database:
                 ON CONFLICT (schema_name, group_id) DO NOTHING;
             """, schema_name, gid, operator)
             await self._apply_schema_group_grants(conn, schema_name)
-        # 挂组即从开放态切换到受限态, 必须换池让新连接启用 RLS 身份
-        await self.refresh_acl_mode()
 
     async def revoke_group_project(self, group_name: str, schema_name: str, operator: str | None) -> None:
         """项目摘除群组: 若摘后无任何挂载组, 项目回到 legacy 开放态。"""
@@ -846,8 +803,6 @@ class Database:
                 schema_name, gid,
             )
             await self._apply_schema_group_grants(conn, schema_name)
-        # 摘组后若无任何挂载, 回到开放态 (快路径)
-        await self.refresh_acl_mode()
 
     async def _apply_schema_group_grants(self, conn: asyncpg.Connection, schema: str):
         """重算项目 schema 授权面: 无挂组 → 开放; 有挂组 → 仅挂载群组角色 (含默认权限)。"""
@@ -1486,8 +1441,6 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_records_vector_hnsw ON shared.records USING hnsw (embedding vector_cosine_ops)
                     WITH (m = 16, ef_construction = 64);
 
-                ALTER TABLE shared.records ENABLE ROW LEVEL SECURITY;
-
                 DO $auth$
                 BEGIN
                     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'logbook_authenticated') THEN
@@ -1497,20 +1450,8 @@ class Database:
                     END IF;
                 END $auth$;
                 """)
-                # RLS 策略唯一来源是 sql/ 迁移 (13 + 19); 此处只做一致性断言, 绝不重建
-                has_acl = await conn.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                    "WHERE n.nspname = 'shared' AND p.proname = 'acl_project_visible');"
-                )
-                policy_count = await conn.fetchval(
-                    "SELECT count(*) FROM pg_policies WHERE schemaname = 'shared' AND tablename = 'records';"
-                )
-                self._rls_verified = bool(has_acl) and int(policy_count or 0) >= 4
-                if has_acl and not self._rls_verified:
-                    raise RuntimeError(
-                        "shared.records 的 RLS 策略不完整: 策略唯一来源是 sql/ 迁移, "
-                        "请执行 `logbook migrate up` (期望 p_records_select/insert/update/delete 四条)"
-                    )
+                # 单用户模式 (0.9.0): 不再启用 RLS, 也不再校验可见性策略;
+                # 策略定义仍保留在库中, 需要多用户时可经 sql/ 迁移重新 ENABLE。
             self._datasets_and_records_schema_ensured = True
 
     async def upsert_dataset(self, dataset: Dataset) -> dict:

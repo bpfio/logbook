@@ -15,17 +15,17 @@ from logbook.client import SingleFlight, retry_with_backoff
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_unification_14():
-    """验证 0.7.0 MCP 工具归一化: 默认暴露 14 个核心工具。"""
+async def test_mcp_tools_unification_13():
+    """验证 0.9.0 单用户收敛: 默认暴露 13 个核心工具 (群组管理已下线)。"""
     tools = await mcp.list_tools()
     tool_names = {t.name for t in tools}
-    assert len(tools) == 14
+    assert len(tools) == 13
     assert tool_names == CORE_TOOL_NAMES
     assert "record_upsert" in tool_names
     assert "record_search" in tool_names
     assert "dataset_manage" in tool_names
     assert "project_manage" in tool_names
-    assert "group_manage" in tool_names
+    assert "group_manage" not in tool_names
     assert "lease_manage" in tool_names
     assert "message_action" in tool_names
 

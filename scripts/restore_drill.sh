@@ -34,6 +34,10 @@ echo "== 2/4 恢复 $(basename "$DUMP")"
 docker exec -i "$CONTAINER" pg_restore -U "$DB_USER" -d "$DRILL_DB" \
   --no-owner --no-privileges < "$DUMP"
 
+# pg_restore 不恢复统计信息; 不 ANALYZE 时规划器可能选错索引
+# (实测同一查询: 无统计 613ms -> ANALYZE 后 54ms)
+docker exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DRILL_DB" -q -c "ANALYZE;"
+
 echo "== 3/4 核对核心数据"
 psql_drill -Atc "SELECT 'tax_regulation=' || count(*) FROM shared.records WHERE dataset_code = 'tax_regulation';"
 psql_drill -Atc "SELECT 'records_total=' || count(*) FROM shared.records;"

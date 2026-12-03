@@ -145,29 +145,26 @@ def doctor():
                 has_vec = await conn.fetchval("SELECT count(*) FROM pg_extension WHERE extname = 'vector';")
                 console.print(f" [green]✔[/green] PostgreSQL 底座连接成功: {version.split(',')[0]}")
                 console.print(f"     数据库时区: [cyan]{pg_tz}[/cyan] (pgvector 扩展: {'已就绪' if has_vec else '未就绪'})")
-                policies = await conn.fetch(
-                    "SELECT policyname FROM pg_policies WHERE schemaname = 'shared' AND tablename = 'records';"
+                # 2.5 单用户模式断言: RLS 必须关闭, 否则逐行可见性判定会挤掉 GIN 索引
+                rls_on = await conn.fetchval(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid = 'shared.records'::regclass;"
                 )
-                names = {r["policyname"] for r in policies}
-                expected = {"p_records_select", "p_records_insert", "p_records_update", "p_records_delete"}
-                if expected.issubset(names):
-                    console.print(" [green]✔[/green] RLS 策略: 已就绪 (4 条, 唯一来源 sql/ 迁移)")
+                if rls_on:
+                    console.print(
+                        " [yellow]![/yellow] 单用户模式: shared.records 仍启用 RLS"
+                        " (全文检索会变慢, 请执行 logbook migrate up)"
+                    )
                 else:
                     console.print(
-                        f" [red]✘[/red] RLS 策略缺失: {sorted(expected - names)} (请执行 logbook migrate up)"
+                        " [green]✔[/green] 单用户模式: RLS 已关闭 (策略保留, 属主直连)"
                     )
 
-                # 2.5 可见性模式断言: 无挂组才能走"不降权 + GIN 索引"快路径
-                grouped = await conn.fetchval("SELECT count(*) FROM shared.project_groups;")
-                if grouped:
-                    console.print(
-                        f" [yellow]![/yellow] 可见性模式: [bold]restricted[/bold]"
-                        f" ({grouped} 个项目挂组 → RLS 逐行判定, 全文检索会明显变慢)"
-                    )
+                # 2.55 身份归属: 仅用于审计标注, 不参与权限判定
+                agent_id = os.getenv("LOGBOOK_AGENT_ID", "").strip()
+                if agent_id:
+                    console.print(f" [green]✔[/green] 身份归属: [bold]{agent_id}[/bold] (仅审计标注)")
                 else:
-                    console.print(
-                        " [green]✔[/green] 可见性模式: [bold]open[/bold] (0 个项目挂组, 数据面不降权)"
-                    )
+                    console.print(" [yellow]![/yellow] 身份归属: 未设置 LOGBOOK_AGENT_ID")
 
                 # 2.6 伪向量闸门断言: 生产环境必须禁用确定性哈希伪向量
                 pseudo_on = os.getenv("LOGBOOK_ALLOW_PSEUDO_VECTOR", "0").strip().lower() in {

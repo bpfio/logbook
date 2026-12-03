@@ -11,7 +11,8 @@
 
 ## 一、项目现状快照（2026-12-03 核实）
 
-- 版本：`0.8.1`（`pyproject.toml` 与 `src/logbook/__init__.py` 已对齐）
+- 版本：`0.9.0` 单用户模式（`pyproject.toml` 与 `src/logbook/__init__.py` 已对齐）
+- 运行模型：单用户。RLS 已关闭，数据面以属主直连，`LOGBOOK_AGENT_ID` 只做审计标注
 - 形态：Python MCP 服务端，QNAP 生产双容器；SSH Stdio（AsyncSSH，22 端口）+ HTTP SSE（8000）双通道
 - MCP 工具：14 个核心正典原语（0.8.0 起由 46 个归一）
 - 存储：PostgreSQL 18.6 + pgvector；`shared.datasets`（元数据）+ `shared.records`（强脊梁 + JSONB 软肋骨）双表底座
@@ -169,8 +170,9 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 |---|---|---|
 | 信箱 `message_send` / `message_inbox` / `message_action` | 冻结 | 历史 20 条记录；不再出现在 brief 与推荐工作流 |
 | 租约 `lease_manage` / `lease_acquire` / `lease_release` / `lease_query` | 冻结 | 6 条记录；并发隔离改用 git 分支/worktree |
-| 群组 `group_manage`（9 个动作） | 冻结 | 生产 groups / project_groups / principal_groups 三表恒为空 |
-| 可见性参数面 | 冻结为二值 | open（无挂组，数据面不降权）/ restricted（有挂组，RLS 逐行）；不再扩展第三态 |
+| 群组 `group_manage`（9 个动作） | **已下线** | 0.9.0 移除工具；groups / project_groups / principal_groups 表与数据保留 |
+| 行级安全 RLS | **已关闭** | 迁移 21 `DISABLE ROW LEVEL SECURITY`；策略定义保留，可逆（见迁移内注释） |
+| 多用户账户 / PG 角色降权 | **已移除** | 不再 SET ROLE、不再启动期建角色；单用户下无收益且会挤掉 GIN 索引 |
 | `search_mode` | 收敛 | 只推荐 `hybrid` / `fulltext`；`legacy`/`semantic`/`vector`/`keyword`/`auto` 为冻结兼容态 |
 | `public_safe` | 保留 | 用户明确要求：`sys_devlog` 中标记 public_safe 的记录跨项目可读 |
 
