@@ -156,6 +156,53 @@ def doctor():
                     console.print(
                         f" [red]✘[/red] RLS 策略缺失: {sorted(expected - names)} (请执行 logbook migrate up)"
                     )
+
+                # 2.5 可见性模式断言: 无挂组才能走"不降权 + GIN 索引"快路径
+                grouped = await conn.fetchval("SELECT count(*) FROM shared.project_groups;")
+                if grouped:
+                    console.print(
+                        f" [yellow]![/yellow] 可见性模式: [bold]restricted[/bold]"
+                        f" ({grouped} 个项目挂组 → RLS 逐行判定, 全文检索会明显变慢)"
+                    )
+                else:
+                    console.print(
+                        " [green]✔[/green] 可见性模式: [bold]open[/bold] (0 个项目挂组, 数据面不降权)"
+                    )
+
+                # 2.6 伪向量闸门断言: 生产环境必须禁用确定性哈希伪向量
+                pseudo_on = os.getenv("LOGBOOK_ALLOW_PSEUDO_VECTOR", "0").strip().lower() in {
+                    "1", "true", "yes", "on",
+                }
+                if pseudo_on:
+                    console.print(" [red]✘[/red] 伪向量闸门: 已开启 (生产环境禁止, 会污染召回)")
+                else:
+                    console.print(" [green]✔[/green] 伪向量闸门: 已关闭 (仅真向量参与召回)")
+
+                # 2.7 全文索引基线: 数据量足够时 EXPLAIN 必须命中 GIN
+                rec_rows = await conn.fetchval("SELECT count(*) FROM shared.records;")
+                sample_doc = await conn.fetchval("SELECT doc_no FROM shared.records LIMIT 1;")
+                if sample_doc and rec_rows >= 5000:
+                    plan = "\n".join(
+                        r[0]
+                        for r in await conn.fetch(
+                            "EXPLAIN (COSTS OFF) SELECT id FROM shared.records "
+                            "WHERE tsv_content @@ plainto_tsquery('simple', $1) LIMIT 20;",
+                            sample_doc,
+                        )
+                    )
+                    if "idx_records_tsv" in plan:
+                        console.print(
+                            f" [green]✔[/green] 全文索引: idx_records_tsv 命中 ({rec_rows} 行)"
+                        )
+                    else:
+                        console.print(
+                            " [yellow]![/yellow] 全文索引未命中: 规划器走了其他路径"
+                            " (检查 RLS 降权与统计信息)"
+                        )
+                else:
+                    console.print(
+                        f" [yellow]![/yellow] 全文索引基线跳过 (records={rec_rows} < 5000)"
+                    )
         except Exception as e:
             console.print(f" [red]✘[/red] PostgreSQL 连接失败: {e}")
 

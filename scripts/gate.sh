@@ -54,9 +54,9 @@ step_total=0
 if [ "$MODE" = "unit" ]; then
   step_total=1
 elif [ "$MODE" = "integration" ]; then
-  step_total=4
-else
   step_total=5
+else
+  step_total=6
 fi
 
 run_step() {
@@ -97,6 +97,8 @@ if [ "$MODE" = "integration" ] || [ "$MODE" = "full" ]; then
   echo "DATABASE_URL=$DATABASE_URL"
 
   run_step "pytest integration (-m integration)" "$PY" -m pytest tests/ -q -m integration
+  run_step "check_search_plan.py (可见性模式 + 全文索引基线)" \
+    "$PY" scripts/check_search_plan.py --min-rows 5000
   # 回放脚本只验证写入幂等：清空身份走表属主通道，避免 RLS 把读回过滤成 0；
   # 同时放开跨项目通道（仅门禁隔离库）。
   LOGBOOK_AGENT_ID="" LOGBOOK_ALLOW_CROSS_PROJECT=1 \

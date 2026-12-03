@@ -115,6 +115,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 数据集 Schema 形同虚设 | `validate_payload_schema` 只在 `is_patch=True` 分支调用，纯新增/批量写入不校验，`additionalProperties:false` 拦不住脏字段 | 已知缺口（DEV-2026-12-03-18），改契约时仍需手动保证 payload 与 schema 一致 |
 | `min_score` 与全文分不同量纲 | 余弦阈值被套到 ts_rank 归一化分上（文号命中仅 ~0.17），默认 0.40 会把全文结果筛空；嵌入不可用时检索直接全空 | 已修（DEV-2026-12-03-23）：向量通道不可用或命中 fulltext 时豁免阈值，纯向量仍按余弦过滤 |
 | 评测失败要能归因到数据 | 只看 `rank=None` 分不清"排序差"与"文档没向量/不存在/已取消" | `logbook eval` 现输出 expect_state 与四类失败：expect_missing / expect_no_vector / expect_cancelled / miss_out_of_pool / ranked_low |
+| RLS 可见性判定挤掉全文索引 | 数据面带 `LOGBOOK_AGENT_ID` 时 `SET ROLE` 触发 RLS，策略逐行调用 `acl_project_visible`（内含 3 个子查询），规划器放弃 `idx_records_tsv` 改走全扫：16,330 行 47ms → 970ms 热 / 13s 冷。实测三种 GUC 白名单写法（`current_setting` / `= ANY(...)`）仍是 Seq Scan，只有不套 RLS 才回到 27ms | 0.8.9 冻结为二值模式：无任何项目挂组 = open，数据面不降权；有挂组 = restricted，保留原语义。挂组/摘组自动换池（`db.refresh_acl_mode`）。**不要在挂组的项目上做中文全文检索压测，先看 acl_mode** |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 
@@ -157,3 +158,21 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 
 > 注：表中 15 条对应工作区 `file:///home/yupeng/logbook` 的全部 agy 会话；
 > 最后两行为非项目主题，仅保留索引以备追溯。
+
+---
+
+## 十一、冻结边界（2026-12-03 定谳）
+
+设计目标：简单、可靠、高效。以下能力不再演进，只保留兼容。
+
+| 模块 | 状态 | 理由与边界 |
+|---|---|---|
+| 信箱 `message_send` / `message_inbox` / `message_action` | 冻结 | 历史 20 条记录；不再出现在 brief 与推荐工作流 |
+| 租约 `lease_manage` / `lease_acquire` / `lease_release` / `lease_query` | 冻结 | 6 条记录；并发隔离改用 git 分支/worktree |
+| 群组 `group_manage`（9 个动作） | 冻结 | 生产 groups / project_groups / principal_groups 三表恒为空 |
+| 可见性参数面 | 冻结为二值 | open（无挂组，数据面不降权）/ restricted（有挂组，RLS 逐行）；不再扩展第三态 |
+| `search_mode` | 收敛 | 只推荐 `hybrid` / `fulltext`；`legacy`/`semantic`/`vector`/`keyword`/`auto` 为冻结兼容态 |
+| `public_safe` | 保留 | 用户明确要求：`sys_devlog` 中标记 public_safe 的记录跨项目可读 |
+
+冻结不等于删除：表、数据、API 全部保留，只是不再新增能力。任何解冻都需要单独评审，并重跑
+`scripts/check_search_plan.py` 与金标评测。

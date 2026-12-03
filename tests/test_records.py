@@ -384,6 +384,27 @@ async def test_validation_layer_rejections_and_envelope_unit():
             assert res_high_cutoff.get("items") == []
             assert res_high_cutoff.get("search_mode") == "semantic_vector"
 
+        # 14. P2: 命中通道回显 (channels), 解释排序来源, 消除 mode 歧义
+        fake_rows = [
+            {
+                "id": 1,
+                "project_id": "test_proj",
+                "dataset_code": "tax_reg",
+                "doc_no": "D1",
+                "event_date": "2024-01-01",
+                "status": "recorded",
+                "payload": {},
+                "score": 0.9,
+                "channels": ["vector", "fulltext"],
+            }
+        ]
+        with patch.object(
+            db, "search_records", AsyncMock(return_value=(fake_rows, "hybrid_rrf"))
+        ):
+            res_ch = await record_search(project="test_proj", query="契税")
+            assert res_ch.get("channels") == ["fulltext", "vector"]
+            assert res_ch["items"][0].get("channels") == ["vector", "fulltext"]
+
 
 # =============================================================================
 # 二、 数据库与 MCP 交互集成测试 (Integration Tests)
