@@ -107,3 +107,56 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 2. 生产部署本次改动（迁移无需新增；含 `logbook eval`、hybrid、RLS 断言、精排）。
 3. rerank 密钥轮换（对话中曾泄露）后写入 NAS `.env`，再评估精排收益。
 4. 部署后跑金标对比：`logbook eval --search-mode hybrid --candidates 50`，决定是否把 hybrid 设为默认。
+
+---
+
+# 生产落地篇（2026-12-03 下午～晚间）
+
+## 十二、最终生产状态
+
+| 项 | 值 |
+|---|---|
+| 镜像 | `logbook:0.8.5`（双容器 Up，restarts 0） |
+| 数据 | `tax_regulation` 5,057（父单未改）；`tax_regulation_article` **16,330 片，向量 16,330/16,330** |
+| 完整性 | 孤儿 0、重复 doc_no 0、平均 591 字、最大 800 字 |
+| doctor | PostgreSQL 18.6 / RLS 4 条 / 嵌入 spark_maas 768 维 |
+| 默认检索面 | **taxbase 未指定 dataset 时自动走 `tax_regulation_article` 并父单聚合**，返回法规号 |
+
+## 十三、金标准验收（20 题，生产实测）
+
+| 路径 | recall@5 | MRR@5 |
+|---|---|---|
+| 整篇 `tax_regulation` | 0.75 | 0.560 |
+| **条款集 `tax_regulation_article`（默认）** | **0.80** | **0.5767** |
+| 整篇+条款 合并 | 0.80 | 0.5558（更差，不采用） |
+
+结论：recall 达标；MRR 差 0.023，缺口集中在"语义近但版本/形态不同"的 4 题，属于精排（cross-encoder）该解决的区间。
+
+## 十四、本日生产事故与处置（按时间）
+
+1. **批量写入 20s 超时**：NAS 机械盘单条 UPDATE 实测 229ms（HNSW 维护），200 行批量必挂。
+   → 命令超时缺省 60s、批量单语句 180s（`LOGBOOK_BULK_TIMEOUT`）；本次运行以 600s 执行。
+2. **批量插入唯一键竞态**：后台进程与前台残留进程并发，`INSERT` 撞 `uq_records_project_dataset_doc`。
+   → `bulk_upsert_records` 改为 `ON CONFLICT DO UPDATE`（`RETURNING xmax=0` 区分插/更）。
+3. **autovacuum 抢 I/O**：两次导致批量写入停滞；导入窗口内 `autovacuum_enabled=false`，完成后恢复并 `VACUUM ANALYZE`。
+4. **条款集只覆盖 37% 语料**（原设计只切长文）：单查条款集 recall 仅 0.35，联合检索 0.70~0.40。
+   → 改为短文单片入集，16,330 片补齐后单查 0.80。
+
+## 十五、版本迭代轨迹
+
+- `0.8.2`：评测子命令、混合检索、时效/权威先验、RLS 单点、精排通道、HNSW 性能修复。
+- `0.8.3`：条款集补全（短文单片）+ `ON CONFLICT` 幂等 + 超时放宽。
+- `0.8.4`：默认检索面切到条款集（taxbase）+ 聚合默认开启；compose 增加 `RERANK_*` 注入点。
+- `0.8.5`：父单聚合对外返回**法规号**（片段号保留在 `chunk_doc_nos`）。
+
+## 十六、待办
+
+1. **rerank 密钥**：容器环境已预留 `RERANK_API_KEY`（当前为空），需在 NAS `.env` 填入轮换后的新 key 并重启；随后用 `record_search(rerank=true)` 复测，预期 MRR 过 0.6。
+2. 补 2 条缺向量记录（`PROBE-ALIAS-TEST` 探针残留 + 2026 铁路电子发票公告）。
+3. 架构改进（下一版）：把**切分挪进入库路径**（写时切、异步向量化），避免"事后回填 + 覆盖漂移"。
+
+## 十七、回滚
+
+- 镜像：compose 改回 `logbook:0.8.3`（或 0.8.2）后 `docker compose down/up`。
+- 条款集：`python scripts/rollback_chunks.py --mode cancel --confirm`（检索默认已排除 cancelled）。
+- 数据库：`backups/logbook_20261203_1045_pre_chunk.dump`（NAS 与本地各一份，sha256 前缀 `b0126dac…`）。

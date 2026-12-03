@@ -17,7 +17,8 @@ def test_groups_by_parent_preserves_input_order():
         _row("A#A003", 0.65, "A"),
     ]
     out = aggregate_parent_hits(rows, limit=10)
-    assert [r["doc_no"] for r in out] == ["A#A001", "B#A001"]
+    # 对外以父法规号呈现
+    assert [r["doc_no"] for r in out] == ["A", "B"]
     assert out[0]["matched_chunks"] == 3
     assert out[0]["chunk_doc_nos"][:3] == ["A#A001", "A#A002", "A#A003"]
     assert out[1]["matched_chunks"] == 1

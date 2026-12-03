@@ -219,6 +219,29 @@ VALID_RECORD_FIELDS = {
     "vector_score", "rerank_score",
 }
 
+# 项目默认检索面: 条款集是完整索引, 未指定 dataset 时优先使用
+DEFAULT_PROJECT_DATASETS = {"taxbase": "tax_regulation_article"}
+
+
+def resolve_search_target(
+    project: str,
+    dataset_code: str | None,
+    aggregate_parent: bool,
+) -> tuple[str | None, bool]:
+    """解析默认检索面。
+
+    调用方显式给了 dataset_code 就完全尊重; 未给时按项目默认面取条款集,
+    并对条款集自动开启父单聚合 (否则返回的是片段而非法规)。
+    """
+    if dataset_code:
+        return dataset_code, aggregate_parent
+    default_ds = DEFAULT_PROJECT_DATASETS.get(project)
+    if not default_ds:
+        return dataset_code, aggregate_parent
+    if default_ds.endswith("_article") and not aggregate_parent:
+        aggregate_parent = True
+    return default_ds, aggregate_parent
+
 def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:
     """条款召回按父法规聚合: 同一 parent_doc_no 只留最高分片段, 并记录命中片数。
 
@@ -242,6 +265,7 @@ def aggregate_parent_hits(items: list[dict], limit: int) -> list[dict]:
         entry = groups.get(key)
         if entry is None:
             entry = dict(item)
+            entry["doc_no"] = key  # 对外以父法规号呈现, 片段号保留在 chunk_doc_nos
             entry["matched_chunks"] = 0
             entry["chunk_doc_nos"] = []
             groups[key] = entry
@@ -1862,6 +1886,7 @@ async def record_search(
     - project: 必填。项目代号 (如 'taxbase', 'brix')。
     - query: 必填。自然语言提问、法规主题或搜索关键词。
     - dataset_code: 可选。限定数据集编码过滤 (如 'tax_regulation')。
+      缺省时按项目默认检索面: taxbase -> tax_regulation_article (条款级完整索引), 并自动按父单聚合。
     - status: 可选。状态过滤 (支持单值或数组，如 'recorded', ['planned', 'running'])。
     - limit: 返回条数上限 (1..100, 缺省 10)。
     - offset: 分页偏移量 (缺省 0)。
@@ -1878,6 +1903,7 @@ async def record_search(
       注意: 该模式下 offset 作用于聚合前的片段池, 翻页请在聚合结果上自行切片。
     """
     proj = await validate_and_negotiate_project(project, is_write=False)
+    dataset_code, aggregate_parent = resolve_search_target(proj, dataset_code, aggregate_parent)
 
     allowed_modes = {None, "legacy", "hybrid", "hybrid_rrf", "auto", "semantic", "vector", "fulltext", "keyword"}
     s_mode = search_mode.strip().lower() if isinstance(search_mode, str) else search_mode
