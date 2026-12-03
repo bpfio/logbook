@@ -63,7 +63,7 @@
 
 ### 2. 排查手记 (`devlogs`)
 * **根因四要素**：严格要求录入“故障现象 (Problem)”、“根因剖析 (Root Cause)”、“修复方案 (Solution)”、“验证证据 (Evidence)”；
-* **语义长期记忆**：自动提取 768 维语义向量与全文倒排索引（pgvector + tsvector），跨项目混合召回。
+* **语义长期记忆**：768 维语义向量 + 全文倒排双索引（pgvector + tsvector），支持向量/全文/融合（hybrid）三种召回模式。
 
 ### 3. 工程铁律 (`rules`)
 * **单一事实源 (SSOT)**：统一定义反面模式（Bad Practice）与最佳实践（Good Practice），开工前自动对齐。
@@ -102,10 +102,10 @@
 Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面收敛至 14 个高内聚核心正典原语：
 
 ### 1. 通用事实表操作原语 (Universal Fact Engine)
-* `record_upsert(project, dataset_code, doc_no, payload, ...)`：原子登记/更新业务事实单据（动态 JSON Schema 强校验，自动生成 768 维语义向量）
+* `record_upsert(project, dataset_code, doc_no, payload, ...)`：原子登记/更新业务事实单据（数据集 JSON Schema 契约：必填字段与类型约束；自动生成 768 维语义向量）
 * `records_bulk_upsert(project, records)`：单事务批量原子入库（复合键 `(dataset_code, doc_no)` 幂等更新）
 * `record_query(project, dataset_code, status, doc_no, ...)`：结构化多维事实查询（支持状态数组、时间范围、金额范围与字段投影）
-* `record_search(project, query, dataset_code, limit, min_score)`：768 维语义向量 + GIN 倒排全文混合检索（带相关度评分与截断）
+* `record_search(project, query, dataset_code, limit, min_score, search_mode)`：768 维向量 + GIN 全文双通道检索；`search_mode` 取 `legacy`（向量优先，缺省）/`hybrid`（RRF 融合，文号与术语更稳）/`semantic`/`fulltext`；响应回显 `search_mode` 与 `embedding_source`
 * `record_stats(project, dataset_code, status, ...)`：单表直查条件聚合统计（总数、总金额、状态分布等，时延 ~3ms）
 
 ### 2. 元数据字典与项目租户治理
@@ -153,6 +153,10 @@ logbook export brix docs/DEVLOG_EXPORT.md
 
 # 6. 启动 FastMCP 服务 (Stdio 管道)
 logbook mcp
+
+# 7. 金标检索评测 (候选池 → 父单聚合 → recall/MRR)
+logbook eval --dataset tax_regulation --candidates 50
+logbook eval --dataset tax_regulation_article --aggregate-parent --search-mode hybrid
 ```
 
 ---
@@ -207,12 +211,16 @@ docker compose up -d
 * SSE 端点：`http://<your-server-ip>:8000/sse`
 * 探针端点：`http://<your-server-ip>:8000/health`
 
-### 3. 向量嵌入模型配置 (三级自适应)
+### 3. 向量嵌入模型配置 (真向量优先, 失败显式降级)
 
-Logbook 原生支持 768 维语义向量，环境自适应优先级如下：
+Logbook 原生支持 768 维语义向量，嵌入通道优先级如下：
 1. **OpenAI / Ollama / 本地兼容接口**：配置 `EMBEDDING_API_URL` 与 `EMBEDDING_API_KEY`；
-2. **讯飞星火 MaaS 接口**：配置 `SPARK_API_KEY`（国内无代理极速直连）；
-3. **零外部依赖离线降级**：若未配置外部 API Key，自动启用内置确定性 768 维哈希归一化降级，测试态与纯内网开箱即用。
+2. **讯飞星火 MaaS 接口**：配置 `SPARK_API_KEY`（国内无代理极速直连）。
+
+**降级语义（重要）**：嵌入失败时不会伪造向量。检索自动退回全文通道，并在响应中回显
+`embedding_source`（如 `none`）与 `search_mode`（如 `fulltext_fallback`），调用方可判断是否真做了语义检索。
+内置的确定性哈希"伪向量"默认**禁用**，仅在离线测试时显式设置 `LOGBOOK_ALLOW_PSEUDO_VECTOR=1` 才启用，
+且不会写入索引参与线上召回。`logbook doctor` 提供嵌入探针，直接显示当前 source、维度与耗时。
 
 ---
 
