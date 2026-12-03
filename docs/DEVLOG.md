@@ -9,11 +9,12 @@
 
 ---
 
-## 一、任务台账 (69)
+## 一、任务台账 (70)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
 | L-EVAL-RULER | closed | feat | 金标评测尺子修正: 候选池 50 -> 父单聚合 -> 前 5, 并封装为 `logbook eval` 子命令 | 本次提交 | 旧脚本先取 5 条再聚合, 同父多片挤占名额导致 recall@5 失真; 新增 `logbook/evaluation.py` 纯函数核心 (可注入嵌入), CLI 与 scripts/eval_retrieval.py 共用; 失败归因分 embedding_degraded/no_candidates/miss_out_of_pool/ranked_low; 修正后整篇基线 recall@5=0.70 / MRR@5=0.4917 (原 0.60/0.4167 为尺子失真) (DEV-2026-12-03-09) |
+| L-CHUNK-RUNBOOK | closed | docs | 全量切片执行手册 + 切片脚本改动后复核 (12,468 片) | 本次提交 | docs/CHUNK_FULL_RUNBOOK.md: 前置备份/干跑/写库/核验 SQL/向量化断点续跑/回滚/停止条件; 改动(切片继承父单时效字段)后重跑 dry-run 复核: 5,057 父单 / 3,200 短文跳过 / 1,857 需切 / 12,468 片 / 平均 641.8 字 / 重复 0; 抽样 财税〔2019〕13号#A001 payload 已含 validity/effect_level 等字段 (DEV-2026-12-03-16) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
 | L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |

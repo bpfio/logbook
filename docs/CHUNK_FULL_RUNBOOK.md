@@ -1,0 +1,123 @@
+# 全量切片与向量化执行手册 (taxbase, 待批准)
+
+> 对象：`taxbase / tax_regulation` 5,057 部法规 → `tax_regulation_article` 约 12,468 片。
+> 原则：父单零修改；每步可回滚；先备份再动手；任一阶段异常立即停。
+
+## 0. 前置检查（缺一不可）
+
+```bash
+# 备份存在且校验通过
+sha256sum backups/logbook_20261203_1045_pre_chunk.dump
+
+# 生产容器健康
+ssh <host> 'logbook doctor'          # 期望: spark_maas 768 维 + RLS 4 条
+
+# 父单基线（记下来, 结束时必须一字不差）
+docker exec logbook-postgres psql -U logbook -d logbook -Atc \
+  "SELECT count(*) FROM shared.records WHERE project_id='taxbase' AND dataset_code='tax_regulation';"
+# 期望: 5057
+```
+
+## 1. 切片 dry-run（只读）
+
+```bash
+python scripts/chunk_regulations.py --project taxbase \
+  --dataset tax_regulation --chunk-dataset tax_regulation_article \
+  --report /tmp/chunk_dryrun.json
+```
+
+期望（2026-12-03 实测）：需切 1,857 部、短文跳过 3,200 部、共 12,468 片、
+平均 642 字、最大 800 字、`doc_no` 重复 0、最长 83 字符。
+数字不符先停下查原因，不要直接 `--apply`。
+
+## 2. 切片写库
+
+```bash
+python scripts/chunk_regulations.py --project taxbase \
+  --dataset tax_regulation --chunk-dataset tax_regulation_article \
+  --apply --batch-size 200 --report /tmp/chunk_apply.json
+```
+
+- 幂等：同一父单重跑不会产生重复子记录（`doc_no = <父单号>#A<序号>` 唯一）。
+- 中断续跑：直接重跑同一命令即可。
+
+**切片后立即核验**
+
+```sql
+-- 父单未变
+SELECT count(*) FROM shared.records WHERE project_id='taxbase' AND dataset_code='tax_regulation';
+-- 期望 5057
+
+-- 切片数量与孤儿
+SELECT count(*) FROM shared.records WHERE project_id='taxbase' AND dataset_code='tax_regulation_article';
+-- 期望 ≈12468
+SELECT count(*) FROM shared.records c
+WHERE c.dataset_code='tax_regulation_article'
+  AND NOT EXISTS (SELECT 1 FROM shared.records p WHERE p.id = c.parent_id);
+-- 期望 0
+
+-- 重复 doc_no
+SELECT count(*) FROM (
+  SELECT doc_no FROM shared.records
+  WHERE project_id='taxbase' AND dataset_code='tax_regulation_article'
+  GROUP BY doc_no HAVING count(*) > 1) t;
+-- 期望 0
+```
+
+## 3. 向量化（断点续跑）
+
+```bash
+python scripts/embed_chunks.py --project taxbase --dataset tax_regulation_article \
+  --apply --concurrency 8 --batch-size 50 --checkpoint /tmp/embed_ckpt.json --resume \
+  --max-failures 20
+```
+
+- 实测 5.5 秒/片、8 并发下 743 片耗时 623.7 秒；12,468 片预计 **2.9 小时**。
+- `--max-failures 20`：连续失败到阈值即停，避免把降级写满库。
+- 中断后续跑加 `--resume`。
+
+**向量覆盖核验**
+
+```sql
+SELECT count(*) AS total, count(embedding) AS with_vec
+FROM shared.records
+WHERE project_id='taxbase' AND dataset_code='tax_regulation_article';
+-- 期望 with_vec = total
+```
+
+说明：`embed_chunks.py` 只写 `embedding` 列（不碰 payload），并且只接受
+`is_semantic_embedding()` 为真的结果——即 `source == "spark_maas"`。
+因此"`with_vec` 等于总数"本身就是真向量覆盖 100% 的证明；伪向量在脚本入口已被拒绝。
+
+## 4. 金标复测
+
+```bash
+logbook eval --dataset tax_regulation_article --aggregate-parent --candidates 50 --report /tmp/eval_chunk.json
+logbook eval --dataset tax_regulation --candidates 50 --report /tmp/eval_whole.json
+```
+
+验收线：`recall@5 >= 0.8` 且 `MRR@5 >= 0.6`。
+当前基线（整篇）：recall@5 = 0.75、MRR@5 = 0.56。
+若切片后仍不达标，再评估精排（需先轮换密钥）与 `min_score` 校准。
+
+## 5. 回滚
+
+```bash
+# 逻辑回滚（推荐）: 切片状态置 cancelled, 检索默认不再返回
+python scripts/rollback_chunks.py --mode cancel --confirm
+
+# 物理删除（二次确认, 父单不受影响）
+python scripts/rollback_chunks.py --mode delete --confirm
+```
+
+数据库级兜底：把备份 dump 恢复到独立库，核对后再切换；禁止直接覆盖生产库。
+
+## 6. 停止条件
+
+出现以下任一情况立即停止并回报，不继续：
+
+1. 父单数量或内容发生变化（应为 5,057 且零修改）；
+2. 出现孤儿切片或重复 `doc_no`；
+3. 向量化连续失败达到 `--max-failures`；
+4. 出现 `deterministic_fallback` 写入；
+5. 单批耗时显著超过 5.5 秒/片（>2 倍）。
