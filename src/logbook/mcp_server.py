@@ -2192,7 +2192,12 @@ async def group_manage(
     agent_name: str | None = None,
     description: str | None = None,
 ) -> dict:
-    """统一多租户权限群组、成员与 RBAC 赋权管理。
+    """【已冻结 · DEPRECATED】统一多租户权限群组、成员与 RBAC 赋权管理。
+
+    冻结决定 (2026-12-03): 生产 groups / project_groups / principal_groups 三表恒为空,
+    可见性收敛为"项目开放 + public_safe 特例"二值模型, 本工具只保留兼容,
+    不再新增能力。任何项目一旦挂组, 检索面会自动切回受限态 (RLS 逐行判定),
+    届时全文检索会失去 GIN 索引, 请先评估性能影响。
 
     字段说明:
     - action: 必填。
