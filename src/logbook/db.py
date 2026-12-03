@@ -2324,6 +2324,10 @@ class Database:
         wants_text = "fulltext" in channels and bool(query_text and query_text.strip())
         wants_vector = "vector" in channels and bool(query_vector)
         if not wants_text and not wants_vector:
+            # 请求了检索但所需通道不可用 (例如强制 semantic 而嵌入降级):
+            # 必须返回空并显式标注, 绝不能退化成浏览全表
+            if query_vector or (query_text and query_text.strip()):
+                return ([], "unavailable") if return_mode else []
             legacy_rows = await self._search_records_browse(
                 project_id=project_id, limit=limit, offset=offset, dataset_code=dataset_code, status=status
             )

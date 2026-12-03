@@ -134,3 +134,20 @@ async def test_hybrid_recovers_fulltext_only_hits_and_boosts_validity():
         search_mode="hybrid",
     )
     assert abolished not in [r["doc_no"] for r in strict]
+
+
+@pytest.mark.asyncio
+async def test_forced_semantic_without_vector_returns_empty_not_browse():
+    """嵌入降级时强制 semantic 必须返回空并标注 unavailable, 不得倾泻全表。"""
+    await _seed()
+    rows, mode = await db.search_records(
+        project_id=PROJECT,
+        dataset_code=DATASET,
+        query_text="小规模纳税人免征增值税",
+        query_vector=None,
+        limit=10,
+        return_mode=True,
+        search_mode="semantic",
+    )
+    assert rows == []
+    assert mode == "unavailable"

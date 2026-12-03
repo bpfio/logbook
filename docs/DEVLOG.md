@@ -9,7 +9,7 @@
 
 ---
 
-## 一、任务台账 (73)
+## 一、任务台账 (74)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
@@ -18,6 +18,7 @@
 | L-CHUNK-SCHEMA | closed | fix | 切片数据集契约补齐时效字段, 消除"写了但契约没声明"的隐患 | 本次提交 | CHUNK_SCHEMA 增补 validity/validity_raw/validity_review_status/abolish_date/effect_level/effect_level_raw 六个字符串属性; 本地 `--ids --apply` 实测 2 片写入成功且 payload 带 validity=in_force/effect_level=caishui_document; 顺带确认: 当前 upsert 仅在 patch 分支做 Schema 校验, 纯新增/批量写入未强制 (另立观察项, 未改) (DEV-2026-12-03-18) |
 | L-VER-082 | closed | release | 版本号升至 0.8.2 (待部署) + README 纠正嵌入降级描述 | 本次提交 | pyproject/`__init__` 0.8.1→0.8.2, 与 DEPLOY_P1_RUNBOOK 的镜像 tag 对齐; README 删除"未配置 Key 自动启用哈希伪向量"的过时描述, 改为"真向量优先、失败显式降级并回显 embedding_source/search_mode, 伪向量仅显式开启用于离线测试"; 补 `logbook eval` 与 `search_mode/rerank` 说明 (DEV-2026-12-03-19) |
 | L-AGG-PARENT | closed | feat | `record_search` 支持父单聚合 (aggregate_parent) + 向量化指数退避 | 本次提交 | 工具层新增 aggregate_parent: 条款结果按 payload.parent_doc_no 聚合, 保留最高分片段并回显 matched_chunks/chunk_doc_nos; 内部候选池放大到 limit*3 (上限 200) 再截断, 避免同父多片挤占名额; embed_chunks 重试由线性 1.5s*(n+1) 改为指数退避 (1s/2s/4s, 抖动 30%, 上限 30s, 重试 3 次); 新增 7 项单测 (聚合 4 + 退避 3) (DEV-2026-12-03-20) |
+| L-FUSED-NODUMP | closed | fix | 修复强制 semantic 且嵌入不可用时检索退化为浏览全表 | 本次提交 | 端到端验证 aggregate_parent 时发现: `search_mode=semantic` 且 query_vector 为空会走 browse 分支返回全表 (F-SEARCH-06 禁止的行为); 改为返回空并标注 mode=unavailable; 新增集成用例; 端到端复验: semantic→unavailable/0 条, hybrid→fulltext_fallback/2 片, hybrid+aggregate→1 父单 matched_chunks=2 (DEV-2026-12-03-22) |
 | L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
 | L-VALIDITY | closed | feat | 时效与权威性加权: 废止/失效 ×0.85, 政策指引/公报汇编 (effect_level=other) ×0.95 | 本次提交 | 依据 payload 既有 validity/abolish_date/effect_level 列, 在 legacy 与融合路径统一折算后重排; 切片脚本同步继承父单时效字段; 20 题金标实测 recall@5 0.70→0.75、MRR@5 0.4917→0.56, 其中权威性先验单独贡献 +0.05 recall/+0.04 MRR, 无回归; 系数可经 LOGBOOK_VALIDITY_PENALTY / LOGBOOK_AUTHORITY_PENALTY 调整 (DEV-2026-12-03-10) |
 | L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |
@@ -100,6 +101,7 @@
 | F-DATA-NOVEC | 金标评测 | P1 | open | 2 条 tax_regulation 记录 embedding 为空: `PROBE-ALIAS-TEST`(测试残留) 与 `国家税务总局 中国国家铁路集团有限公司公告2026年第22号`(金标 #17 期望文档) | 无向量的记录永远无法被语义召回, #17 的失败属数据缺口而非排序问题; 待生产窗口内重嵌入并清理探针记录 (DEV-2026-12-03-21) |
 | F-GOLD-RECENCY | 金标评测 | P2 | open | 金标 #9 仅差 0.007 进前五; 加"时效意图"(查询含最新/现行)近因加成后 recall@5 可达 0.80 / MRR 0.61 | 20 条金标中仅 1 条含时效意图, 该提升无法与过拟合区分, 故未采纳; 先扩充时效意图金标再评估 (DEV-2026-12-03-21) |
 | F-SCHEMA-GAP | 代码审计 | P2 | open | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | 未改动 (会改变生产写入行为); 改契约时须手工保证 payload 与 schema 一致, 已记入 AGENT_MEMORY (DEV-2026-12-03-18) |
+| F-FUSED-DUMP | 端到端探针 | P1 | fixed | 强制 `search_mode=semantic` 而嵌入不可用时, `_search_fused` 落入 browse 分支返回全表 (与 F-SEARCH-06 直接冲突) | 改为返回空且 `mode=unavailable`; 集成用例覆盖; 本地 MCP 通道三态复验通过 (DEV-2026-12-03-22) |
 | F-OPS-NETNS | ops | P1 | fixed | logbook-app OOM 退出重启后与 logbook-postgres 共享网络命名空间断裂导致 5432 Connection Refused | 协同编排重启双容器重建网络沙箱对齐 netns，并将 logbook-app 内存上限提升至 512MB 根除多 Agent 并发 OOM 隐患 (DEV-2026-11-25-01) |
 | F-MCP-ORDERBY | review | P2 | fixed | Agent 习惯性传 order_by='id_desc' 遭 FastMCP extra_forbidden 阻断 | 工具说明书未交代默认排序机制诱发脑补; 完善说明书并宽容支持 order_by 切换排序 (DEV-2026-11-16-01) |
 | F-MCP-ROUTEA | review | P2 | fixed | dataset_manage/message_action 缺失 project 参数导致习惯性传参被 FastMCP extra_forbidden 阻断 | FastMCP 全局 extra='forbid' 导致 Agent 传递 project 被拒; 增设可选 project 参数宽容容错 (DEV-2026-11-15-01) |
