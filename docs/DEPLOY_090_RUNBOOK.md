@@ -1,0 +1,118 @@
+# 0.9.0 部署与回滚手册（单用户模式）
+
+> 适用：`logbook:0.8.8` → `logbook:0.9.0`，QNAP 生产双容器。
+> 前置：**必须获得用户批准**；已有一份当日 `pg_dump` 备份。
+> 变更：迁移 20（可见性短路）+ 迁移 21（关闭 RLS）；工具面 14 → 13；`record_search.channels`。
+
+## 一、变更与兼容性
+
+| 项 | 内容 | 兼容性 |
+|---|---|---|
+| 迁移 20 | `p_records_select` 增加 `logbook.acl_mode='open'` 短路 | 对 0.8.8 惰性：旧代码不写该 GUC，`current_setting` 为 NULL，退化为原表达式 |
+| 迁移 21 | 6 张表 `DISABLE ROW LEVEL SECURITY`（视图按 relkind 自动跳过） | 只关开关，表/数据/策略全保留；回滚见 5.1 |
+| 代码 | 数据面不再 `SET ROLE`、不再启动期建角色；schema 自愈不再 `ENABLE RLS` | 0.9.0 不依赖迁移顺序 |
+| API | `record_search` 增 `channels`；移除 `group_manage` | 工具 14 → 13；旧客户端调用该工具会收到 unknown tool |
+
+## 二、上线前彩排（2026-12-03 已执行）
+
+在真实生产备份（`logbook_20261203_1045_pre_chunk.dump`，18 号迁移状态）上完整升级：
+
+| 步骤 | 结果 |
+|---|---|
+| `pg_restore` 到隔离库 | 成功：`tax_regulation=5057` / `records=7171` / `projects=31` |
+| `logbook migrate up` | `applied=['19','20','21']`，01–18 校验和全匹配 |
+| `check_search_plan.py --min-rows 5000` | `rls=False` `current_user=logbook` `gin_index=yes` → PASS |
+| 真实查询「契税」旧路径（SET ROLE + RLS） | 894ms（`idx_records_scope` 扫 5,057 行） |
+| 真实查询「契税」单用户路径 | 54–60ms 热（GIN 仅 26 候选） |
+| 恢复后未 ANALYZE 时 | 613ms（缺统计信息 → 选错索引），已在 `restore_drill.sh` 中固化为恢复后 ANALYZE |
+
+彩排库已销毁，生产未触碰。
+
+## 三、部署步骤
+
+```bash
+# 1. 构建并载入镜像
+docker build -t logbook:0.9.0 .
+docker save logbook:0.9.0 | ssh admin@<nas-host> \
+  '/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker load'
+
+# 2. 先备份（当日 dump），再应用迁移
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  cd /share/CACHEDEV1_DATA/Container/logbook && \
+  docker exec logbook-postgres pg_dump -U postgres -d logbook -Fc \
+    > backups/logbook_pre_0.9.0_$(date +%Y%m%d_%H%M).dump && \
+  docker exec logbook-app python -m logbook.migrate up'
+
+# 3. 切换镜像并双容器重建（必须 down/up，避免 netns 脱节）
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  cd /share/CACHEDEV1_DATA/Container/logbook && \
+  cp -p compose.yaml compose.yaml.bak_090 && \
+  sed -i "s#image: logbook:0.8.8#image: logbook:0.9.0#" compose.yaml && \
+  docker compose down && docker compose up -d'
+```
+
+## 四、验收（全部通过才算成功）
+
+```bash
+# 1. 容器健康 + 迁移版本（期望 21）
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker ps --format "{{.Names}} {{.Status}}" | grep logbook; \
+  docker exec -i logbook-postgres psql -U postgres -d logbook -Atc \
+    "select count(*) from public.schema_migrations"'
+
+# 2. 检索计划基线（关键：rls=False 且 gin_index=yes）
+scp scripts/check_search_plan.py admin@<nas-host>:/tmp/
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker cp /tmp/check_search_plan.py logbook-app:/tmp/ && \
+  docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000'
+
+# 3. doctor
+ssh sysadmin@<logbook-ip> 'logbook doctor'
+# 期望: 单用户模式 RLS 已关闭 / 伪向量闸门已关闭 / 全文索引 idx_records_tsv 命中 / 身份归属
+
+# 4. 金标不回归
+ssh sysadmin@<logbook-ip> 'logbook eval --json --dataset tax_regulation_article --aggregate-parent'
+# 期望: recall_at_5 = 0.80, mrr_at_5 = 0.5767
+
+# 5. 工具面（期望 13 个，且不含 group_manage）
+#    通过 MCP tools/list 核对
+```
+
+## 五、回滚
+
+### 5.1 恢复 RLS（保留代码）
+
+```bash
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker exec -i logbook-postgres psql -U postgres -d logbook' <<'SQL'
+ALTER TABLE shared.records        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared.projects       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared.file_leases    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared.agent_messages ENABLE ROW LEVEL SECURITY;
+SQL
+```
+
+注意：0.9.0 代码不再 SET ROLE，恢复 RLS 后需同时回退镜像才能恢复隔离语义。
+
+### 5.2 回滚镜像
+
+```bash
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  cd /share/CACHEDEV1_DATA/Container/logbook && \
+  sed -i "s#image: logbook:0.9.0#image: logbook:0.8.8#" compose.yaml && \
+  docker compose down && docker compose up -d'
+```
+
+迁移 20/21 可留在库中：0.8.8 不写 `logbook.acl_mode`，短路恒为 NULL；RLS 被关闭后
+0.8.8 的 SET ROLE 不再产生过滤，功能等价于单用户——若需完整恢复多用户隔离，按 5.1 执行。
+
+### 5.3 数据回滚
+
+本版本不修改业务数据，无需数据回滚。
+
+## 六、停止条件
+
+1. `check_search_plan.py` 输出 `gin_index=no` 或 `rls=True`；
+2. 金标 recall@5 < 0.75 或 MRR < 0.55；
+3. `doctor` 报 RLS 仍启用或全文索引未命中；
+4. 容器重启次数增加或 OOM 计数上升。
