@@ -106,6 +106,11 @@ logbook eval --dataset tax_regulation --candidates 50 --search-mode hybrid   # �
 | `LOGBOOK_AUTHORITY_PENALTY` | 0.95 | 政策指引/公报汇编降权系数（`effect_level=other`） |
 | `LOGBOOK_HYBRID_FULLTEXT_WEIGHT` | 0.5 | 混合检索中全文通道权重 |
 
+**精排链路已验证（本地假服务，2026-12-03）**：把 `RERANK_ENDPOINT` 指向本地 mock，
+`record_search(rerank=true)` 端到端返回 `rerank=true`、按 `0.4*原分 + 0.6*精排分` 重排、
+并回显 `rerank_score`；关闭开关时 `rerank=false` 且顺序不变。
+因此密钥轮换后只需填入 `.env` 并重启，无需再改代码；精排失败会自动保留原序（不会丢结果）。
+
 ### 4. 回滚
 
 ```bash
