@@ -16,6 +16,12 @@ ssh <host> 'logbook doctor'          # 期望: spark_maas 768 维 + RLS 4 条
 docker exec logbook-postgres psql -U logbook -d logbook -Atc \
   "SELECT count(*) FROM shared.records WHERE project_id='taxbase' AND dataset_code='tax_regulation';"
 # 期望: 5057
+
+# 无向量记录 (有记录没向量 = 永远召回不到, 需先补)
+docker exec logbook-postgres psql -U logbook -d logbook -Atc \
+  "SELECT doc_no FROM shared.records WHERE project_id='taxbase' AND dataset_code='tax_regulation' AND embedding IS NULL;"
+# 2026-12-03 实测: 2 条 (PROBE-ALIAS-TEST 探针残留 + 铁路电子发票 2026年第22号)
+# 处理: 真实法规用 reembed 补向量; 探针记录确认后可清理
 ```
 
 ## 1. 切片 dry-run（只读）
