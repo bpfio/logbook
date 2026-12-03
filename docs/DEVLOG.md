@@ -104,6 +104,7 @@
 | F-SCHEMA-GAP | 代码审计 | P2 | open | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | 未改动 (会改变生产写入行为); 改契约时须手工保证 payload 与 schema 一致, 已记入 AGENT_MEMORY (DEV-2026-12-03-18) |
 | F-FUSED-DUMP | 端到端探针 | P1 | fixed | 强制 `search_mode=semantic` 而嵌入不可用时, `_search_fused` 落入 browse 分支返回全表 (与 F-SEARCH-06 直接冲突) | 改为返回空且 `mode=unavailable`; 集成用例覆盖; 本地 MCP 通道三态复验通过 (DEV-2026-12-03-22) |
 | F-MINSCORE-DIM | 端到端探针 | P1 | fixed | `min_score`(余弦语义) 被套用到全文归一化分, 文号精确命中仅 0.17 而被 0.40 筛空; 嵌入不可用时更严重——默认 0.40 会把全文结果**全部**筛空, 检索彻底失效 | 融合通道: 命中 fulltext 的记录豁免阈值, 纯向量仍按余弦过滤; legacy 全文分支: 向量通道不可用 (query_vector 为空或库内无向量) 时整体豁免阈值。test_records 用例 6 同步改为新契约 (DEV-2026-12-03-23) |
+| F-CHUNK-PRE | 金标预验 | P3 | verified | 稀释型失败 (#2/#10/#13) 是否真能被切片修复, 切前无从判断 | 离线跑切片逻辑: 财税〔2019〕13号 2 片且关键句"月销售额…免征增值税"落在 #A001(766 字); 征管法 17 片且"滞纳金"落在 #A006/#A008/#A009 → 粒度足够聚合到可检片段 (DEV-2026-12-03-24) |
 | F-OPS-NETNS | ops | P1 | fixed | logbook-app OOM 退出重启后与 logbook-postgres 共享网络命名空间断裂导致 5432 Connection Refused | 协同编排重启双容器重建网络沙箱对齐 netns，并将 logbook-app 内存上限提升至 512MB 根除多 Agent 并发 OOM 隐患 (DEV-2026-11-25-01) |
 | F-MCP-ORDERBY | review | P2 | fixed | Agent 习惯性传 order_by='id_desc' 遭 FastMCP extra_forbidden 阻断 | 工具说明书未交代默认排序机制诱发脑补; 完善说明书并宽容支持 order_by 切换排序 (DEV-2026-11-16-01) |
 | F-MCP-ROUTEA | review | P2 | fixed | dataset_manage/message_action 缺失 project 参数导致习惯性传参被 FastMCP extra_forbidden 阻断 | FastMCP 全局 extra='forbid' 导致 Agent 传递 project 被拒; 增设可选 project 参数宽容容错 (DEV-2026-11-15-01) |
