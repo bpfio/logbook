@@ -27,6 +27,8 @@ RUN uv pip install --system \
 # Copy application source
 COPY src/ /app/src/
 COPY sql/ /app/sql/
+# 金标文件随镜像分发: SSH 白名单壳内 `logbook eval` 无需额外挂载即可产出报告
+COPY docs/golden_queries_taxbase.json /app/docs/golden_queries_taxbase.json
 
 # Expose SSH (22) for Agent MCP & CLI access (Port 8000收敛至本地回环，消除LAN裸露)
 EXPOSE 22
