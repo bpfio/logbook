@@ -87,8 +87,9 @@ docker ps --format '{{.Names}}\t{{.Status}}'
 
 ```bash
 ssh <host> 'logbook doctor'                     # 期望: spark_maas 768 维 + RLS 4 条
-logbook eval --dataset tax_regulation --candidates 50            # 期望 recall@5 >= 0.70
+logbook eval --dataset tax_regulation --candidates 50            # 期望 recall@5 >= 0.75
 logbook eval --dataset tax_regulation --candidates 50 --search-mode hybrid   # 对比是否提升
+logbook eval --dataset tax_regulation --candidates 50 --min-recall 0.8 --min-mrr 0.6  # 验收门: 未达标退出码 3
 ```
 
 `hybrid` 若在 20 条金标上优于 `legacy`（recall@5 提升且 MRR 不降），再把 MCP 层默认值切换为 hybrid；

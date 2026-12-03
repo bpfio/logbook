@@ -134,6 +134,19 @@ def compute_metrics(details: list[dict[str, Any]], top: int) -> dict[str, Any]:
     }
 
 
+def acceptance_verdict(summary: dict[str, Any], min_recall: float | None, min_mrr: float | None) -> tuple[bool, list[str]]:
+    """按验收阈值判定: 返回 (是否通过, 未达标说明列表)。"""
+    top = summary.get("top", 5)
+    problems: list[str] = []
+    recall = summary.get(f"recall_at_{top}")
+    mrr = summary.get(f"mrr_at_{top}")
+    if min_recall is not None and (recall is None or recall < min_recall):
+        problems.append(f"recall@{top}={recall} < {min_recall}")
+    if min_mrr is not None and (mrr is None or mrr < min_mrr):
+        problems.append(f"MRR@{top}={mrr} < {min_mrr}")
+    return (not problems, problems)
+
+
 def classify_failure(detail: dict[str, Any], top: int) -> str | None:
     rank = detail.get("rank")
     if rank is not None and rank <= top:

@@ -120,11 +120,12 @@ WHERE project_id='taxbase' AND dataset_code='tax_regulation_article';
 ## 4. 金标复测
 
 ```bash
-logbook eval --dataset tax_regulation_article --aggregate-parent --candidates 50 --report /tmp/eval_chunk.json
+logbook eval --dataset tax_regulation_article --aggregate-parent --candidates 50 \
+  --min-recall 0.8 --min-mrr 0.6 --report /tmp/eval_chunk.json
 logbook eval --dataset tax_regulation --candidates 50 --report /tmp/eval_whole.json
 ```
 
-验收线：`recall@5 >= 0.8` 且 `MRR@5 >= 0.6`。
+验收线：`recall@5 >= 0.8` 且 `MRR@5 >= 0.6`（`--min-recall/--min-mrr` 未达标时退出码 3，可直接接 CI）。
 当前基线（整篇）：recall@5 = 0.75、MRR@5 = 0.56。
 若切片后仍不达标，再评估精排（需先轮换密钥）与 `min_score` 校准。
 

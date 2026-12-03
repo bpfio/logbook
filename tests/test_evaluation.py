@@ -8,11 +8,23 @@ import pytest
 
 from logbook.evaluation import (
     aggregate_candidates,
+    acceptance_verdict,
     classify_failure,
     compute_metrics,
     load_golden,
     run_eval,
 )
+
+
+def test_acceptance_verdict_thresholds():
+    summary = {"top": 5, "recall_at_5": 0.75, "mrr_at_5": 0.56}
+    ok, problems = acceptance_verdict(summary, 0.8, 0.6)
+    assert ok is False
+    assert any("recall@5" in p for p in problems) and any("MRR@5" in p for p in problems)
+    ok, problems = acceptance_verdict(summary, None, None)
+    assert ok is True and problems == []
+    ok, problems = acceptance_verdict({"top": 5, "recall_at_5": 0.85, "mrr_at_5": 0.65}, 0.8, 0.6)
+    assert ok is True and problems == []
 
 
 def _row(doc_no, score, parent=None):

@@ -265,9 +265,11 @@ def export_cmd(project: str, output: str):
 @click.option("--min-score", default=None, type=float, help="检索期相似度门限 (缺省不截断)")
 @click.option("--threshold", default=0.4, show_default=True, type=float, help="统计达标排名的分数门限")
 @click.option("--search-mode", default=None, help="检索模式: legacy(缺省)/hybrid/semantic/fulltext")
+@click.option("--min-recall", default=None, type=float, help="验收阈值: recall@top 下限 (未达标退出码 3)")
+@click.option("--min-mrr", default=None, type=float, help="验收阈值: MRR@top 下限 (未达标退出码 3)")
 @click.option("--report", default=None, help="把完整 JSON 报告写入指定路径")
 @click.option("--json", "as_json", is_flag=True, help="只输出原始 JSON")
-def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_score, threshold, search_mode, report, as_json):
+def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_score, threshold, search_mode, min_recall, min_mrr, report, as_json):
     """金标检索评测: 先取候选池, 再聚合父单, 最后截前 N 条计算 recall / MRR。"""
     import json as _json
     from .evaluation import run_eval
@@ -290,8 +292,12 @@ def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_sc
             os.makedirs(parent, exist_ok=True)
             with open(out, "w", encoding="utf-8") as fh:
                 _json.dump(summary, fh, ensure_ascii=False, indent=2)
+        from .evaluation import acceptance_verdict
+        passed, problems = acceptance_verdict(summary, min_recall, min_mrr)
         if as_json:
             console.print_json(_json.dumps(summary, ensure_ascii=False))
+            if problems:
+                raise SystemExit(3)
             return
 
         table = Table(title=f"【{project}/{dataset} 金标评测 · 前 {top} 条】", header_style="bold cyan")
@@ -316,11 +322,14 @@ def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_sc
         console.print(table)
         recall = summary[f"recall_at_{top}"]
         mrr = summary[f"mrr_at_{top}"]
-        style = "green" if recall >= 0.8 and mrr >= 0.6 else "yellow"
+        style = "green" if passed else "red"
         console.print(
             f"[{style}]recall@{top} = {recall}   MRR@{top} = {mrr}   "
             f"候选池 {candidates}   嵌入 {summary['embedding_sources']}[/{style}]"
         )
+        if problems:
+            console.print(f"[red]验收未通过: {'; '.join(problems)}[/red]")
+            raise SystemExit(3)
         if report:
             console.print(f"[dim]完整报告: {os.path.abspath(os.path.expanduser(report))}[/dim]")
 
