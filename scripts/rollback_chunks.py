@@ -40,17 +40,36 @@ async def main() -> int:
             await db.close()
             return 0
         if args.mode == "cancel":
-            await conn.execute(
-                "UPDATE shared.records SET status='cancelled', updated_at=NOW() "
-                "WHERE project_id=$1 AND dataset_code=$2;",
-                args.project, args.dataset,
-            )
+            # 分批: 上万行的一次性 UPDATE 会因 HNSW 索引维护耗时数十秒, 触发 20s 命令超时
+            changed = 0
+            while True:
+                res = await conn.execute(
+                    "UPDATE shared.records SET status='cancelled', updated_at=NOW() "
+                    "WHERE id IN (SELECT id FROM shared.records "
+                    "             WHERE project_id=$1 AND dataset_code=$2 AND status <> 'cancelled' "
+                    "             ORDER BY id LIMIT 2000);",
+                    args.project, args.dataset,
+                )
+                n = int(res.split()[-1]) if res else 0
+                changed += n
+                print(f"[cancel] batch={n} total={changed}", flush=True)
+                if n == 0:
+                    break
             print("已将所有切片标记为 cancelled（父记录未动）")
         else:
-            await conn.execute(
-                "DELETE FROM shared.records WHERE project_id=$1 AND dataset_code=$2;",
-                args.project, args.dataset,
-            )
+            changed = 0
+            while True:
+                res = await conn.execute(
+                    "DELETE FROM shared.records WHERE id IN ("
+                    "SELECT id FROM shared.records WHERE project_id=$1 AND dataset_code=$2 "
+                    "ORDER BY id LIMIT 2000);",
+                    args.project, args.dataset,
+                )
+                n = int(res.split()[-1]) if res else 0
+                changed += n
+                print(f"[delete] batch={n} total={changed}", flush=True)
+                if n == 0:
+                    break
             print("已物理删除切片记录（父记录未动）")
     await db.close()
     return 0

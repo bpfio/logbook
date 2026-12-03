@@ -138,6 +138,14 @@ python scripts/rollback_chunks.py --mode cancel --confirm
 python scripts/rollback_chunks.py --mode delete --confirm
 ```
 
+**回滚语义（2026-12-03 修复并实测）**
+
+- `--mode cancel` 现在真正下线：`record_search` 默认排除 `status='cancelled'`，只有显式传
+  `status=['cancelled']` 才可见（此前只改状态、检索照旧返回，等于假回滚）。
+- 反悔成本为零：把 `status` 改回 `recorded` 即恢复，向量与 payload 均未动。
+- 上万行一次性 UPDATE 会因 HNSW 索引维护耗时 ~28 秒，超过 20 秒命令超时；
+  已改为每批 2000 行，单批 ~4 秒，总量 12,468 行约 30 秒完成。
+
 数据库级兜底：把备份 dump 恢复到独立库，核对后再切换；禁止直接覆盖生产库。
 
 ## 6. 停止条件

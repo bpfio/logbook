@@ -183,3 +183,28 @@ async def test_min_score_filters_vector_but_not_exact_fulltext_hits():
     assert mode in ("hybrid_rrf", "fulltext_fallback")
     # 纯向量命中仍受约束: 余弦≈0 且无全文命中的记录不得返回
     assert doc_no_only not in docs
+
+
+@pytest.mark.asyncio
+async def test_cancelled_records_excluded_from_search_by_default():
+    """回滚 --mode cancel 必须真正下线: 默认检索不返回 cancelled, 显式指定才可见。"""
+    current, abolished, doc_no_only, zztest = await _seed()
+    async with db._pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE shared.records SET status='cancelled' WHERE project_id=$1 AND doc_no=$2",
+            PROJECT,
+            doc_no_only,
+        )
+    default_rows = await db.search_records(
+        project_id=PROJECT, dataset_code=DATASET, query_text="税总货劳函", limit=10, search_mode="hybrid"
+    )
+    assert doc_no_only not in [r["doc_no"] for r in default_rows]
+    explicit = await db.search_records(
+        project_id=PROJECT,
+        dataset_code=DATASET,
+        query_text="税总货劳函",
+        limit=10,
+        search_mode="hybrid",
+        status=["cancelled"],
+    )
+    assert doc_no_only in [r["doc_no"] for r in explicit]

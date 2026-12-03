@@ -2089,6 +2089,9 @@ class Database:
                 if s_val:
                     base_params.append(s_val)
                     base_conditions.append(f"status = ${len(base_params)}")
+        else:
+            # 检索默认排除已取消记录 (回滚 --mode cancel 才能真正下线, 而非仅改状态)
+            base_conditions.append("status <> 'cancelled'")
 
         async with self._pool.acquire() as conn:
             # 探测当前过滤范围下是否存在已建立向量的记录 (F-SEARCH-08)
@@ -2321,6 +2324,9 @@ class Database:
                 if s_val:
                     base_params.append(s_val)
                     base_conditions.append(f"status = ${len(base_params)}")
+        else:
+            # 检索默认排除已取消记录 (与 legacy 路径一致)
+            base_conditions.append("status <> 'cancelled'")
 
         wants_text = "fulltext" in channels and bool(query_text and query_text.strip())
         wants_vector = "vector" in channels and bool(query_vector)
@@ -2487,6 +2493,8 @@ class Database:
                 if s_val:
                     params.append(s_val)
                     conditions.append(f"status = ${len(params)}")
+        else:
+            conditions.append("status <> 'cancelled'")
         params.append(limit)
         lim_idx = len(params)
         params.append(offset)
