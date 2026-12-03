@@ -56,3 +56,47 @@ python scripts/rollback_chunks.py --mode cancel --confirm   # 推荐
 ```
 
 数据库级回滚：使用 `backups/logbook_20261203_1045_pre_chunk.dump` 恢复到独立库验证后再切换，禁止直接覆盖生产库。
+
+---
+
+## 增量部署 0.8.2（仪器 + 排序整改，待批准）
+
+变更内容：`logbook eval` 子命令、混合检索 RRF、时效加权、HNSW 计划修复、RLS 单点断言、可选精排。
+**无新增迁移**（RLS 只做断言），因此升级路径不含 DDL 变更，回滚只需回退镜像。
+
+### 1. 构建与载入
+
+```bash
+docker build -t logbook:0.8.2 .
+docker save logbook:0.8.2 | gzip > logbook-0.8.2.tar.gz
+# 上传到 NAS 后
+docker load -i logbook-0.8.2.tar.gz
+```
+
+### 2. 切换（必须双容器 down/up，避免 netns 脱节）
+
+```bash
+cd /share/CACHEDEV1_DATA/Container/logbook
+cp compose.yaml compose.yaml.bak.$(date +%Y%m%d%H%M)
+sed -i "s#image: logbook:0.8.1-p1#image: logbook:0.8.2#" compose.yaml
+docker compose down && docker compose up -d
+docker ps --format '{{.Names}}\t{{.Status}}'
+```
+
+### 3. 验收（逐条留证据）
+
+```bash
+ssh <host> 'logbook doctor'                     # 期望: spark_maas 768 维 + RLS 4 条
+logbook eval --dataset tax_regulation --candidates 50            # 期望 recall@5 >= 0.70
+logbook eval --dataset tax_regulation --candidates 50 --search-mode hybrid   # 对比是否提升
+```
+
+`hybrid` 若在 20 条金标上优于 `legacy`（recall@5 提升且 MRR 不降），再把 MCP 层默认值切换为 hybrid；
+否则保留 legacy 作为默认，hybrid 由调用方显式开启。
+
+### 4. 回滚
+
+```bash
+sed -i "s#image: logbook:0.8.2#image: logbook:0.8.1-p1#" compose.yaml
+docker compose down && docker compose up -d
+```

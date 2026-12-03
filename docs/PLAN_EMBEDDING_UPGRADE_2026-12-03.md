@@ -146,6 +146,27 @@ dry-run 实测：5,057 部中 3,200 部为短文跳过，1,857 部需切分，�
 
 ## 七、复现命令
 
+### 7.0 2026-12-03 下午增补 (仪器 + 排序)
+
+P4 的检索改造已先行落地, 不再等全量切片:
+
+| 能力 | 入口 | 状态 |
+|---|---|---|
+| 金标评测 (候选 50 → 父单聚合 → 前 5) | `logbook eval --dataset tax_regulation --candidates 50` | 完成 |
+| 生产只读评测 (未部署时) | `LOGBOOK_SSH_TARGET=<host> python scripts/eval_remote.py ...` | 完成 |
+| 混合检索 RRF(k=60) | `record_search(..., search_mode="hybrid")` | 完成, 默认仍 legacy |
+| 时效加权 (废止 ×0.85) | 自动 (法规数据集) / `LOGBOOK_VALIDITY_PENALTY` | 完成 |
+| 可选精排 | `record_search(..., rerank=true)` + `RERANK_API_KEY` | 完成, 待密钥轮换 |
+
+修正后的整篇基线: recall@5 = 0.70, MRR@5 = 0.4917 (原 0.60 / 0.4167 为尺子失真)。
+已知边界: `simple` 分词对中文长句几乎不切词, 全文通道只对文号/术语精确匹配有效;
+语义召回仍依赖向量通道, 中文分词 (zhparser/pg_trgm) 属后续独立议题。
+
+**min_score 校准 (整篇基线, 20 题实测)**: 期望文档得分区间 0.5688~0.8357 (中位 0.6987),
+Top5 内非期望文档最低 0.5569 —— 两者区间重叠, 说明该嵌入模型的余弦分数高度压缩,
+任何全局阈值都无法在"不漏"和"不噪"之间切开。结论: 保持 min_score=0.40 作为防呆下限,
+精度交给父单聚合 + 混合融合 + 精排; 切片完成后再用同一金标重算一次分布。
+
 ```bash
 # 嵌入链路探针
 ssh admin@<nas-host> 'docker exec logbook-app python -c \
