@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (92)
+## 一、任务台账 (93)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DEPLOY-089-IMAGE | closed | verify | 0.8.9 镜像本地构建与镜像内迁移验证 | 本次提交 | `docker build -t logbook:0.8.9-rc .` 成功 (344MB, 与 0.8.8/0.8.7 同尺寸); 镜像内断言: `logbook.__version__=0.8.9`、`/app/sql/20_freeze_acl_mode.sql` 与金标 JSON 均存在; 用镜像本身执行部署时同款命令 `python -m logbook.migrate up` (--network host 连隔离库) 从空库应用 01–20 全部成功; 部署窗口只需 `docker save/load` + 同一命令, 无需临时装依赖 (DEV-2026-12-03-44) |
 | L-DEPLOY-089-REHEARSAL | closed | verify | 0.8.9 迁移在生产备份上彩排: 迁移链 + 真实数据索引效果 | 本次提交 | 用 `logbook_20261203_1045_pre_chunk.dump` (18 号迁移状态, 7,171 行) 恢复到隔离库后升级: migrate up 应用 19+20, 01–18 校验和全部匹配; `check_search_plan.py --min-rows 5000` 输出 acl_mode=open / current_user=logbook / gin_index=yes → PASS; 同一真实查询"契税": 旧路径 (SET ROLE+RLS) 894ms 走 idx_records_scope 扫 5,057 行, 新路径 8.6ms 走 idx_records_tsv 仅 26 候选 (~104x); 代码路径 db.search_records 123ms 且 channels=['fulltext']; 彩排库已销毁, 生产未触碰; 结论: 迁移链与收益在生产形态数据上成立, 可执行部署 (待批准) (DEV-2026-12-03-43) |
 | L-DEPLOY-089-PREP | closed | docs | 0.8.9 生产落地手册 + 迁移惰性实证 (待批准执行) | 本次提交 | docs/DEPLOY_089_RUNBOOK.md: 前置检查 (project_groups 必须为 0)/镜像构建与载入/迁移先行的上线顺序/五步验收 (schema_migrations=20, check_search_plan gin_index=yes, doctor 三项, 金标 0.80+0.5767, 关键词 <1s)/三级回滚/停止条件; 实证迁移 20 对 0.8.8 完全惰性: GUC 未设置时 `current_setting(...,true)` 为 NULL, `NULL OR acl_project_visible(...)` 与原表达式同值 (本地 SET ROLE 实测 guc_unset=t / legacy_expr=t / effective=t); 生产迁移与部署仍待用户批准 (DEV-2026-12-03-42) |
 | L-SIMPLIFY-P1P3 | closed | refactor | P1-P3 减法收口: 冻结推广面 + 检索模式收敛 + 可靠性基线 (0.8.9) | 本次提交 | P1 复核: 信箱/租约已在 README、简报、`agent_collaborate` prompt 全面冻结, 新增 AGENT_MEMORY 第十一节"冻结边界"; P2: `record_search` 新增 `channels` 汇总命中通道 (放行进 VALID_RECORD_FIELDS), 消除 hybrid 零命中回显 semantic_vector 的歧义, 单测覆盖; P3: 新增 `scripts/check_search_plan.py` (模式一致性 + 开放态不降权 + ≥5000 行必须命中 idx_records_tsv) 并接入 gate 第 3 步, `logbook doctor` 增加可见性模式/伪向量闸门/全文索引三项断言, 新增 `scripts/restore_drill.sh` 并实测恢复 35MB 备份 (tax_regulation=5057 / records=7171 / projects=31, 临时库已清理); gate 6/6 全绿 (DEV-2026-12-03-41) |
