@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (90)
+## 一、任务台账 (91)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DEPLOY-089-PREP | closed | docs | 0.8.9 生产落地手册 + 迁移惰性实证 (待批准执行) | 本次提交 | docs/DEPLOY_089_RUNBOOK.md: 前置检查 (project_groups 必须为 0)/镜像构建与载入/迁移先行的上线顺序/五步验收 (schema_migrations=20, check_search_plan gin_index=yes, doctor 三项, 金标 0.80+0.5767, 关键词 <1s)/三级回滚/停止条件; 实证迁移 20 对 0.8.8 完全惰性: GUC 未设置时 `current_setting(...,true)` 为 NULL, `NULL OR acl_project_visible(...)` 与原表达式同值 (本地 SET ROLE 实测 guc_unset=t / legacy_expr=t / effective=t); 生产迁移与部署仍待用户批准 (DEV-2026-12-03-42) |
 | L-SIMPLIFY-P1P3 | closed | refactor | P1-P3 减法收口: 冻结推广面 + 检索模式收敛 + 可靠性基线 (0.8.9) | 本次提交 | P1 复核: 信箱/租约已在 README、简报、`agent_collaborate` prompt 全面冻结, 新增 AGENT_MEMORY 第十一节"冻结边界"; P2: `record_search` 新增 `channels` 汇总命中通道 (放行进 VALID_RECORD_FIELDS), 消除 hybrid 零命中回显 semantic_vector 的歧义, 单测覆盖; P3: 新增 `scripts/check_search_plan.py` (模式一致性 + 开放态不降权 + ≥5000 行必须命中 idx_records_tsv) 并接入 gate 第 3 步, `logbook doctor` 增加可见性模式/伪向量闸门/全文索引三项断言, 新增 `scripts/restore_drill.sh` 并实测恢复 35MB 备份 (tax_regulation=5057 / records=7171 / projects=31, 临时库已清理); gate 6/6 全绿 (DEV-2026-12-03-41) |
 | L-ACL-FREEZE | closed | refactor | 冻结可见性参数面: 无挂组走开放态, 全文检索重回 GIN 索引 (0.8.9) | 本次提交 | 实测定位: 带 `LOGBOOK_AGENT_ID` 时数据面 SET ROLE 启用 RLS, 全文检索放弃 idx_records_tsv 改走全扫 (16,330 行 47ms→970ms 热 / 13s 冷), 根因是策略逐行调用 acl_project_visible (内含 3 个子查询); 三种 GUC 白名单写法实测仍是 Seq Scan, 只有不套 RLS 才回到 27ms → 采用二值模型: 开放态(无任何项目挂组)数据面不降权, 受限态保留原函数语义; 迁移 20 给 p_records_select 加 `logbook.acl_mode='open'` 短路 (保留 acl_project_visible 以便回滚); db.py 新增 refresh_acl_mode, 挂组/摘组自动换池; group_manage 标冻结; 新增集成用例 (20k 行执行计划断言 + 模式切换); gate 5/5 全绿; 线上基线 recall@5=0.80 / MRR=0.5767 不变, 生产迁移待批准 (DEV-2026-12-03-40) |
 | L-DOCNO-KEYWORD | closed | fix | 文号精确通道 + 多关键词覆盖度加成; hybrid 转为默认检索模式 (0.8.8) | 本次提交 | 三处默认值 legacy→hybrid (db/mcp/eval); 全文权重 0.5→1.0 (对称 RRF): 实测 0.5 时"财税〔2019〕13号"目标掉出前 10, 1.0 仅到第 2, 故新增 docno 精确通道 (权重 3.0, btree 等值/前缀 + 括号全半角归一) 稳定第 1; 中文 simple 分词把整句当一个 lexeme, 空格分隔多关键词在全文通道恒 0 命中 → 改为在已召回候选 (≤100 行) 内按命中词占比加成排序 (LOGBOOK_HYBRID_KEYWORD_BOOST, 缺省 0.15), 零额外 I/O; 金标 20 题 recall@5=0.80 / MRR@5=0.5767 不变; gate 5/5 全绿 (DEV-2026-12-03-37) |
