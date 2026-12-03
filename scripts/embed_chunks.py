@@ -21,6 +21,10 @@ import os
 import random
 import time
 
+# 批处理自带失败重试与 max-failures 熔断; 关闭 vector 层内部重试,
+# 避免嵌套放大 (最坏 4×2 次 × 12s) 拖慢熔断响应
+os.environ.setdefault("EMBEDDING_RETRY_ATTEMPTS", "1")
+
 from logbook.db import db
 from logbook.vector import get_embedding
 
