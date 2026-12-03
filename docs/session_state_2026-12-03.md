@@ -72,3 +72,35 @@ unit、integration（41/41）、replay（23/23）、measure_brief、dedup dry-ru
 - 镜像：compose 改回 `logbook:0.8.1` 后 `down/up`。
 - 数据：`scripts/rollback_chunks.py --mode cancel --confirm`（父记录不动）。
 - 数据库：基线 dump 恢复到独立库验证后再切换。
+
+---
+
+# 下午续篇：仪器 + 排序整改（DEV-2026-12-03-09 ~ 14）
+
+## 九、本段做了什么
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| `logbook eval` 子命令 + `evaluation.py` 核心 | 完成 | `tests/test_evaluation.py` 8 项；CLI `--help` 可用 |
+| 评测尺子修正（候选 50 → 父单聚合 → 前 5） | 完成 | 整篇基线 recall@5=0.70 / MRR=0.4917（原 0.60/0.4167 为失真） |
+| 混合检索 RRF(k=60) + `search_mode` 回显 | 完成 | `tests/test_search_hybrid.py`；legacy 路径原样保留 |
+| 时效加权（废止 ×0.85，仅法规数据集） | 完成 | 集成用例断言同向量下已废止排后 |
+| pgvector 性能悬崖（通用计划 + seqscan） | 完成 | 5,057 条：legacy p50 15ms，hybrid p50 37.6ms |
+| RLS 收敛为迁移单点 + doctor 断言 | 完成 | `db.py` 仅断言；doctor 增巡检行 |
+| 可选精排通道 | 完成（待密钥） | `tests/test_rerank.py` 4 项离线用例 |
+| MCP `Transport closed` 定位 | 完成（结论） | 服务端 JSON-RPC 全通；客户端长连接空闲后失效 |
+
+## 十、本段新增的坑（重要）
+
+1. **评测口径**：聚合前截断会让 recall@5 变成 recall@2；候选池与展示位必须分离。
+2. **通用计划**：asyncpg 第 6 次执行切 generic plan，HNSW 退化为全表扫描（250ms→2.5ms）。已在连接初始化强制 `plan_cache_mode=force_custom_plan`。
+3. **宽投影悬崖**：选 `payload` 且 `LIMIT>=25` 时规划器改走 Seq Scan（390ms）；融合通道用事务内 `SET LOCAL enable_seqscan=off` 规避。
+4. **`hnsw.ef_search` 不是越大越好**：本数据集 40→45 即触发计划翻转（14ms→300ms），提升召回要连同计划稳定性一起验证。
+5. **MCP 长连接**：空闲后首调失败；评测/巡检优先走短连接通道（`scripts/eval_remote.py`、`ssh ... logbook doctor`）。
+
+## 十一、仍需用户裁决
+
+1. 全量切片 + 向量化（12,468 片，约 2.9 小时，可断点续跑/可 cancel 回滚）。
+2. 生产部署本次改动（迁移无需新增；含 `logbook eval`、hybrid、RLS 断言、精排）。
+3. rerank 密钥轮换（对话中曾泄露）后写入 NAS `.env`，再评估精排收益。
+4. 部署后跑金标对比：`logbook eval --search-mode hybrid --candidates 50`，决定是否把 hybrid 设为默认。

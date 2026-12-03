@@ -9,10 +9,18 @@
 
 ---
 
-## 一、任务台账 (62)
+## 一、任务台账 (69)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-EVAL-RULER | closed | feat | 金标评测尺子修正: 候选池 50 -> 父单聚合 -> 前 5, 并封装为 `logbook eval` 子命令 | 本次提交 | 旧脚本先取 5 条再聚合, 同父多片挤占名额导致 recall@5 失真; 新增 `logbook/evaluation.py` 纯函数核心 (可注入嵌入), CLI 与 scripts/eval_retrieval.py 共用; 失败归因分 embedding_degraded/no_candidates/miss_out_of_pool/ranked_low; 修正后整篇基线 recall@5=0.70 / MRR@5=0.4917 (原 0.60/0.4167 为尺子失真) (DEV-2026-12-03-09) |
+| L-HYBRID-RRF | closed | feat | 混合检索: 向量 + 全文双通道 RRF(k=60) 融合, search_mode 显式回显, 旧路径保留 | 本次提交 | 旧逻辑"向量优先, 零命中才降级全文"使文号类精确查询永远进不了全文通道; 新增 `_search_fused`, 支持 hybrid/semantic/fulltext 三种显式模式, 候选池 max(30, limit*2)<=100, 结果携带 rank_score(RRF) 与 channels; 缺省仍为 legacy, 部署后经金标对比再决定是否改默认 (DEV-2026-12-03-10) |
+| L-VALIDITY | closed | feat | 时效加权: 已废止/已失效法规降权 0.85, 仅对法规数据集生效 | 本次提交 | 依据 payload 既有 validity/abolish_date 列, 在融合与聚合后按系数折算可解释分数; 切片脚本同步继承父单时效字段 (父单零修改), 使条款级检索同样生效; 可通过 LOGBOOK_VALIDITY_PENALTY 调整 (DEV-2026-12-03-10) |
+| L-PERF-HNSW | closed | fix | pgvector 检索性能悬崖修复: 计划缓存强制定制计划 + 宽投影禁用 seqscan | 本次提交 | 两个真实缺陷: ① asyncpg 预编译切通用计划后 HNSW 近邻退化为全表扫描 (5k 行 250ms->2.5ms, 连接初始化 SET plan_cache_mode=force_custom_plan); ② 宽投影 (含 payload) + LIMIT>=25 时规划器改走 Seq Scan (390ms), 融合通道改为事务内 SET LOCAL enable_seqscan=off 并锁定 ef_search; 实测整篇 5057 条: legacy p50 15ms, hybrid p50 37.6ms (原 302ms) (DEV-2026-12-03-11) |
+| L-RLS-SSOT | closed | refactor | RLS 策略收敛迁移单点: db.py 只做断言, 缺失即报错, doctor 暴露一致性 | 本次提交 | 删除 db.py 内置的 DROP/CREATE POLICY 逻辑, 改为启动断言 4 条策略齐全 (缺失抛 RuntimeError 指向 migrate up); doctor 增加 RLS 巡检行; 与迁移 13/19 双写隐患彻底消除 (DEV-2026-12-03-12) |
+| L-RERANK | closed | feat | 可选精排通道: 候选池 -> xop3qwen8breranker -> 0.4*原分 + 0.6*精排分 | 本次提交 | 新增 `logbook/rerank.py` (OpenAI 风格 /v2/rerank), 密钥仅读 RERANK_API_KEY 环境变量; 未配置/超时/异常一律保留原顺序并在响应 rerank=false 回显; record_search 增 rerank 开关; 4 项离线单测 (MockTransport); 生效前需先轮换泄露过的一次性密钥 (DEV-2026-12-03-13) |
+| L-MCP-TRANSPORT | closed | audit | MCP stdio "Transport closed" 定位: 服务端正常, 客户端长连接会话失效 | 本次提交 | 用同一 JSON-RPC 载荷直连 `ssh ... mcp`: initialize/tools/list/record_search 全部正常, stdout 为纯 JSON-RPC (日志走 stderr), 743 片可查; 结论为客户端侧会话断开 (空闲 6 分钟后首次调用失败), 缓解手段: SSH 增加 ServerAliveInterval 或改用短连接评测通道 (scripts/eval_remote.py) (DEV-2026-12-03-09) |
+| L-EVAL-BASE | closed | verify | 尺子修正后的整篇基线: recall@5=0.70, MRR@5=0.4917, 20/20 真向量 | 本次提交 | 经 SSH MCP 只读跑金标 20 题 (候选池 50, fields 投影避免整篇正文传输); 失败归因: miss_out_of_pool 2 (财税〔2019〕13号/铁路电子发票 2026年第22号), ranked_low 4; 文号型问句 (税总货劳函〔2026〕214号) 排第 8, 正是混合检索要解决的问题 (DEV-2026-12-03-09) |
 | L-GATE-SSOT | closed | fix | 迁移单一来源收口: 测试库空库启动 + migrate runner 兼容 shim, 彻底消除 15→16 全新库视图冲突 | 本地未提交 | deploy/test/compose.yaml 去掉 initdb 挂载, test_db.sh 只等就绪, gate.sh 先跑 migrate up; migrate.py 在 16 待应用时先 DROP 旧 v_* 并在 16 后补别名视图; 历史迁移 13/16 保持生产已应用版本不变; gate full 5/5 全绿 (DEV-2026-12-03-08) |
 | L-PILOT-50 | closed | verify | 50 篇法规切片试点: 743 片入库、743 片向量化、条款级检索验证通过 | 本地未提交 | 试点样本 docs/pilot_ids.txt; 切片 743/743 inserted, 父法规 5057 未变, 孤儿 0; 星火向量 743/743 成功 (avg 5.5s/片, 并发 8, 623.7s); 抽样查询"不得领用开具专用发票": 整篇检索 0.7232, 条款检索 0.7760 且命中 #A004/#A002 两片 (DEV-2026-12-03-07) |
 | L-DEPLOY-P1 | closed | deploy | 生产部署 logbook:0.8.1-p1: 嵌入止血、信箱/租约冻结、public_safe 策略落地 | 本地未提交 | 镜像载入后 compose down/up; schema_migrations 19 生效, p_records_select 已含 public_safe 分支; doctor 嵌入探针 spark_maas 768 维 6.5s; brief 不再输出未读; 部署中发现修改历史迁移导致 checksum 校验阻断启动, 已恢复 sql/13、sql/16 为生产已应用版本 (教训: 历史迁移不可改, 新能力一律走新迁移) (DEV-2026-12-03-07) |
@@ -136,6 +144,47 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-03-14] 语义检索"仪器 + 排序"整改批次 (评测尺子 / 混合检索 / 时效加权 / 性能悬崖 / RLS 单点 / 精排) — ✅ 闭环
+
+用户裁决"先把尺子修准, 再谈全量切片", 本批次全程不触生产写入、不跑全量切片、不改父法规数据。
+
+**1. 先修仪器 (为什么必须先做)**
+
+- MCP 客户端会话报 `Transport closed`; 用同一份 JSON-RPC 载荷直连 `ssh <host> mcp` 复现: `initialize` / `tools/list` / `record_search` 全部正常, `stdout` 只含 JSON-RPC (httpx 日志在 stderr), 743 片可查 → 服务端无故障, 是客户端长连接在空闲后失效。
+- `logbook eval` 子命令落地 (`src/logbook/evaluation.py` + `cli.py`), 逻辑与 `scripts/eval_retrieval.py` 共用; SSH 白名单 `logbook <args>` 天然放行, 不再依赖长连接。
+- 新增 `scripts/eval_remote.py`: 生产未部署新版本时, 经 MCP `record_search` 取候选并在本地算指标, 保证"先能测, 再改进"。
+
+**2. 尺子矫正 (原数字为何偏低)**
+
+旧脚本 `--limit 5` 先截断候选再按父单聚合, 同一部法规的多个片段会挤占名额, recall@5 实际退化为 recall@2~3。改为"取 50 条候选 → 按 `parent_doc_no` 聚合 (同父保留最高分并计命中片数) → 截前 5"。
+
+修正后整篇基线: **recall@5 = 0.70, MRR@5 = 0.4917** (原报 0.60 / 0.4167 系尺子失真), 20/20 查询均为 `spark_maas` 真向量。失败归因: `miss_out_of_pool` 2、`ranked_low` 4; 文号型问句"税总货劳函〔2026〕214号"排第 8 —— 这正是纯向量通道的结构性短板。
+
+**3. 混合检索 + 时效加权**
+
+- `db._search_fused`: 向量与全文各取候选, RRF(k=60) 融合, 结果携带 `rank_score` 与 `channels`, `search_mode` 回显 `hybrid_rrf` / `semantic_vector` / `fulltext_fallback`。
+- 旧路径 (`legacy`) 原样保留, 默认不切换; 待金标对比后再决定是否改默认。
+- 时效加权: `validity in {abolished,repealed,invalid,expired,...}` 或 `abolish_date <= today` 时乘以 0.85, 仅作用于 `tax_regulation` / `tax_regulation_article`; 切片脚本同步继承父单时效字段。
+
+**4. 两个真实性能缺陷 (实测发现, 非臆测)**
+
+- 通用执行计划陷阱: asyncpg 预编译语句在第 6 次执行后切通用计划, HNSW 近邻退化为全表扫描 (5,057 行: 250ms → 2.5ms)。修复: 数据面连接初始化 `SET plan_cache_mode = force_custom_plan`。
+- 宽投影悬崖: 选择 `payload` 且 `LIMIT >= 25` 时规划器改走 `Seq Scan` (390ms)。修复: 融合通道事务内 `SET LOCAL enable_seqscan = off` 并锁定 `hnsw.ef_search`。
+- 修复后 5,057 条实测: legacy p50 15.0ms, hybrid p50 37.6ms (修复前 302ms), fulltext p50 6.8ms。
+
+**5. RLS 收敛与精排**
+
+- 删除 `db.py` 内置的策略 DROP/CREATE, 改为启动断言 4 条策略齐全 (缺失即 `RuntimeError` 指向 `migrate up`), doctor 增巡检行 → 迁移 13/19 是唯一写入方。
+- 新增可选精排 (`logbook/rerank.py`): 候选 → `/v2/rerank` → `0.4*原分 + 0.6*精排分`; 未配置密钥/异常一律保留原顺序; 密钥只读 `RERANK_API_KEY`。
+
+**6. 验证**
+
+- `scripts/gate.sh full` 5/5 全绿 (unit 99 项 + 新增 8 项评测/4 项精排; integration 42 项 + 新增混合检索集成用例; replay 23/23; measure; dedup)。
+- 生产备份 `backups/logbook_20261203_1045_pre_chunk.dump` 已恢复到本地临时库做规模验证 (5,057 条 / 5,055 向量), 未触碰生产。
+- 未完成 (需用户裁决): 全量切片与向量化、生产部署、rerank 密钥轮换。
 
 ---
 

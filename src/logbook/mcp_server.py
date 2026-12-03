@@ -34,6 +34,7 @@ from .models import (
 from .sanitizer import sanitize_text
 from .time_sync import get_beijing_now, format_beijing
 from .vector import get_embedding, is_semantic_embedding
+from .rerank import rerank_texts
 from .converter import export_devlog_markdown
 from .negotiation import validate_and_negotiate_project, ProjectNegotiationError
 from .errors import tool_error, ToolError, pg_tool_error
@@ -1804,6 +1805,8 @@ async def record_search(
     offset: int = 0,
     fields: list[str] | None = None,
     min_score: float = 0.40,
+    search_mode: str | None = None,
+    rerank: bool = False,
 ) -> dict:
     """语义向量与全文混合检索事实数据单据 (支持 768 维自然语言意图理解与知识库精准召回)。
 
@@ -1825,8 +1828,21 @@ async def record_search(
     - offset: 分页偏移量 (缺省 0)。
     - fields: 可选列投影，缺省返回全列。
     - min_score: 可选相似度截断阈值 (0.0..1.0，缺省 0.40)。低于该得分的弱相关记录将被过滤；传 0.0 保留全量。
+    - search_mode: 可选检索模式。缺省 legacy (向量优先, 零命中才降级全文);
+      'hybrid' 为向量+全文双通道 RRF 融合 (文号/术语精确查询更稳); 'semantic' / 'fulltext' 强制单通道。
+    - rerank: 可选精排开关。开启后对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
+      未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
     """
     proj = await validate_and_negotiate_project(project, is_write=False)
+
+    allowed_modes = {None, "legacy", "hybrid", "hybrid_rrf", "auto", "semantic", "vector", "fulltext", "keyword"}
+    s_mode = search_mode.strip().lower() if isinstance(search_mode, str) else search_mode
+    if s_mode not in allowed_modes:
+        return tool_error(
+            "INVALID_ARGUMENT",
+            f"search_mode 仅支持 legacy/hybrid/semantic/fulltext, 收到: {search_mode!r}",
+            tool="record_search",
+        )
 
     if isinstance(min_score, bool) or not isinstance(min_score, (int, float)):
         return tool_error("INVALID_ARGUMENT", f"min_score 必须为 0.0 至 1.0 之间的数值，收到: {min_score!r}", tool="record_search")
@@ -1865,6 +1881,7 @@ async def record_search(
         offset=offset,
         min_score=min_score,
         return_mode=True,
+        search_mode=s_mode,
     )
     items_list = []
     for r in rows:
@@ -1876,6 +1893,38 @@ async def record_search(
             d["amount"] = float(d["amount"])
         items_list.append(d)
 
+    rerank_applied = False
+    if rerank and items_list:
+        documents = []
+        for d in items_list:
+            payload = d.get("payload") or {}
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except json.JSONDecodeError:
+                    payload = {}
+            text = (
+                payload.get("text")
+                or payload.get("body")
+                or payload.get("title")
+                or d.get("doc_no")
+                or ""
+            )
+            documents.append(str(text))
+        ranked = await rerank_texts(s_query, documents, top_n=len(documents))
+        if ranked:
+            rerank_applied = True
+            blended = []
+            for idx, relevance in ranked:
+                item = items_list[idx]
+                base = float(item.get("score") or 0.0)
+                item["vector_score"] = round(base, 4)
+                item["rerank_score"] = round(relevance, 4)
+                item["score"] = round(0.4 * base + 0.6 * relevance, 4)
+                blended.append(item)
+            blended.sort(key=lambda x: x.get("score") or 0.0, reverse=True)
+            items_list = blended
+
     items = project_fields(items_list, fields, valid_keys=VALID_RECORD_FIELDS)
     return {
         "success": True,
@@ -1886,6 +1935,7 @@ async def record_search(
         "embedding_source": embed_res.source,
         "embedding_reason": embed_res.reason,
         "min_score": min_score,
+        "rerank": rerank_applied,
         "total": len(items),
         "items": items,
     }

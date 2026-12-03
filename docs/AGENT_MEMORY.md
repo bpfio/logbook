@@ -102,6 +102,11 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 更新丢字段 | `payload = $11::jsonb` 全量覆盖 | 0.8.1 增 `patch=True` 浅合并 + 重新 Schema 校验 |
 | 按 `id` 更新却必须带 `doc_no` | 读写字段不对称 | 0.8.1 解耦，按 id 更新可省略单号 |
 | `extra_forbidden` 频发 | FastMCP 严格校验未声明参数（如给 `dataset_manage` 传 `project`） | 0.8.0 起为高频工具补宽容参数，仍应只传文档声明的字段 |
+| 向量检索偶发"慢 100 倍" | asyncpg 预编译第 6 次执行后切通用计划，HNSW 退化为全表扫描（5,057 行 250ms→2.5ms） | 数据面连接初始化 `SET plan_cache_mode=force_custom_plan`（`db.py:_init_data_conn`） |
+| 宽投影检索走全表扫描 | SELECT 带 `payload` 且 `LIMIT>=25` 时规划器改走 `Seq Scan`（390ms） | 融合通道事务内 `SET LOCAL enable_seqscan=off` + 锁 `hnsw.ef_search` |
+| `hnsw.ef_search` 调大反而更慢 | 40→45 触发计划翻转，执行 14ms→300ms | 提升召回必须连同执行计划一起验证，勿只调参 |
+| 评测 recall 被"尺子"压低 | 聚合前按 5 条截断，同父多片挤占名额，recall@5 实际是 recall@2 | 候选池与展示位分离（`evaluation.py`），聚合后再截断 |
+| MCP 长连接空闲后首调失败 | 客户端会话断开，服务端本身正常（stdout 为纯 JSON-RPC） | 改用短连接通道（`scripts/eval_remote.py`）或给 SSH 配 `ServerAliveInterval` |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 

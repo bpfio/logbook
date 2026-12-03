@@ -6,6 +6,7 @@
 - logbook show <id>            : 查阅指定任务详情与时序审计
 - logbook import <file>        : 从 Markdown DEVLOG.md 逆向解析灌库
 - logbook export [project]     : 从数据库导出兼容的 DEVLOG.md
+- logbook eval                 : 金标检索评测 (候选池 -> 父单聚合 -> recall/MRR)
 - logbook mcp                  : 启动原生 FastMCP Stdio 服务
 """
 
@@ -144,6 +145,17 @@ def doctor():
                 has_vec = await conn.fetchval("SELECT count(*) FROM pg_extension WHERE extname = 'vector';")
                 console.print(f" [green]✔[/green] PostgreSQL 底座连接成功: {version.split(',')[0]}")
                 console.print(f"     数据库时区: [cyan]{pg_tz}[/cyan] (pgvector 扩展: {'已就绪' if has_vec else '未就绪'})")
+                policies = await conn.fetch(
+                    "SELECT policyname FROM pg_policies WHERE schemaname = 'shared' AND tablename = 'records';"
+                )
+                names = {r["policyname"] for r in policies}
+                expected = {"p_records_select", "p_records_insert", "p_records_update", "p_records_delete"}
+                if expected.issubset(names):
+                    console.print(" [green]✔[/green] RLS 策略: 已就绪 (4 条, 唯一来源 sql/ 迁移)")
+                else:
+                    console.print(
+                        f" [red]✘[/red] RLS 策略缺失: {sorted(expected - names)} (请执行 logbook migrate up)"
+                    )
         except Exception as e:
             console.print(f" [red]✘[/red] PostgreSQL 连接失败: {e}")
 
@@ -241,6 +253,78 @@ def export_cmd(project: str, output: str):
         console.print(f"[green]✔ 成功导出 [{project}] 最新状态到 [bold]{output}[/bold] (共 {len(md.splitlines())} 行)[/green]")
 
     run_async(_export())
+
+
+@main.command(name="eval")
+@click.option("--project", default="taxbase", show_default=True, help="项目代号")
+@click.option("--dataset", default="tax_regulation", show_default=True, help="数据集编码")
+@click.option("--golden", default=None, help="金标 JSON 路径 (缺省自动探测 docs/)")
+@click.option("--candidates", default=50, show_default=True, type=int, help="候选池大小 (聚合前)")
+@click.option("--top", "--limit", "top", default=5, show_default=True, type=int, help="展示位与指标截断")
+@click.option("--aggregate-parent/--no-aggregate-parent", default=False, help="条款模式按 parent_doc_no 聚合")
+@click.option("--min-score", default=None, type=float, help="检索期相似度门限 (缺省不截断)")
+@click.option("--threshold", default=0.4, show_default=True, type=float, help="统计达标排名的分数门限")
+@click.option("--search-mode", default=None, help="检索模式: legacy(缺省)/hybrid/semantic/fulltext")
+@click.option("--report", default=None, help="把完整 JSON 报告写入指定路径")
+@click.option("--json", "as_json", is_flag=True, help="只输出原始 JSON")
+def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_score, threshold, search_mode, report, as_json):
+    """金标检索评测: 先取候选池, 再聚合父单, 最后截前 N 条计算 recall / MRR。"""
+    import json as _json
+    from .evaluation import run_eval
+
+    async def _eval():
+        summary = await run_eval(
+            project=project,
+            dataset=dataset,
+            golden_path=golden,
+            candidates=candidates,
+            top=top,
+            aggregate_parent=aggregate_parent,
+            min_score=min_score,
+            threshold=threshold,
+            search_mode=search_mode,
+        )
+        if report:
+            out = os.path.expanduser(report)
+            parent = os.path.dirname(os.path.abspath(out))
+            os.makedirs(parent, exist_ok=True)
+            with open(out, "w", encoding="utf-8") as fh:
+                _json.dump(summary, fh, ensure_ascii=False, indent=2)
+        if as_json:
+            console.print_json(_json.dumps(summary, ensure_ascii=False))
+            return
+
+        table = Table(title=f"【{project}/{dataset} 金标评测 · 前 {top} 条】", header_style="bold cyan")
+        table.add_column("#", width=4)
+        table.add_column("排名", width=6)
+        table.add_column("分数", width=8)
+        table.add_column("模式", width=18)
+        table.add_column("期望文号", width=34)
+        table.add_column("失败归因", width=16)
+        for d in summary["details"]:
+            rank = d["rank"]
+            rank_txt = f"[green]{rank}[/green]" if rank and rank <= top else ("[red]-[/red]" if rank is None else f"[yellow]{rank}[/yellow]")
+            score = d.get("score")
+            table.add_row(
+                str(d.get("id") or ""),
+                rank_txt,
+                "-" if score is None else f"{score:.4f}",
+                d.get("mode") or "-",
+                (d["expect"] or "")[:32],
+                d.get("failure") or "",
+            )
+        console.print(table)
+        recall = summary[f"recall_at_{top}"]
+        mrr = summary[f"mrr_at_{top}"]
+        style = "green" if recall >= 0.8 and mrr >= 0.6 else "yellow"
+        console.print(
+            f"[{style}]recall@{top} = {recall}   MRR@{top} = {mrr}   "
+            f"候选池 {candidates}   嵌入 {summary['embedding_sources']}[/{style}]"
+        )
+        if report:
+            console.print(f"[dim]完整报告: {os.path.abspath(os.path.expanduser(report))}[/dim]")
+
+    run_async(_eval())
 
 
 @main.command()

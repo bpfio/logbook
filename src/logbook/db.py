@@ -30,6 +30,26 @@ logger = logging.getLogger(__name__)
 # LIMIT 统一钳制上限 (P1-4: 防 f-string 注入面 + 防 token 肥胖)
 MAX_LIMIT = 200
 
+# 混合检索融合参数 (RRF, reciprocal rank fusion)
+HYBRID_RRF_K = 60
+HYBRID_POOL_MIN = 30
+HYBRID_POOL_FACTOR = 2
+HYBRID_POOL_MAX = 100
+
+# 时效加权: 仅对法规类数据集生效, 依据 payload 中已采集的时效列
+VALIDITY_AWARE_DATASETS = {"tax_regulation", "tax_regulation_article"}
+INVALID_VALIDITY = {
+    "abolished",
+    "repealed",
+    "invalid",
+    "expired",
+    "失效",
+    "废止",
+    "已废止",
+    "已失效",
+}
+VALIDITY_PENALTY = float(os.getenv("LOGBOOK_VALIDITY_PENALTY", "0.85"))
+
 
 class Database:
     @staticmethod
@@ -70,6 +90,7 @@ class Database:
         self._async_locks: dict[str, asyncio.Lock] = {}
         self._messaging_schema_ensured: bool = False
         self._datasets_and_records_schema_ensured: bool = False
+        self._rls_verified: bool = False
         self._project_ready: set[str] = set()
         self._acl_bootstrapped: bool = False
         self._identity_active: bool = False
@@ -154,6 +175,9 @@ class Database:
 
         仅在身份引导 (ensure_principal) 成功后生效; 失败降级 legacy 不降权。
         """
+        # HNSW 近邻查询必须走定制计划: 一旦 PG 切到通用计划, 向量排序会退化为
+        # 全表扫描 (实测 5k 行 250ms -> 2.5ms)。该 GUC 与会话身份无关, 先行设置。
+        await conn.execute("SET plan_cache_mode = force_custom_plan")
         if self._identity_active and self.data_role_name:
             await conn.execute("SELECT set_config('role', $1, false)", self.data_role_name)
             await conn.execute("SELECT set_config('logbook.agent', $1, false)", self.identity)
@@ -1371,37 +1395,6 @@ class Database:
 
                 ALTER TABLE shared.records ENABLE ROW LEVEL SECURITY;
 
-                DO $policy$
-                BEGIN
-                    IF EXISTS (
-                        SELECT 1 FROM pg_proc nsp_p 
-                        JOIN pg_namespace nsp ON nsp.oid = nsp_p.pronamespace 
-                        WHERE nsp.nspname = 'shared' AND nsp_p.proname = 'acl_project_visible'
-                    ) THEN
-                        DROP POLICY IF EXISTS p_records_select ON shared.records;
-                        DROP POLICY IF EXISTS p_records_insert ON shared.records;
-                        DROP POLICY IF EXISTS p_records_update ON shared.records;
-                        DROP POLICY IF EXISTS p_records_delete ON shared.records;
-
-                        CREATE POLICY p_records_select ON shared.records
-                            FOR SELECT
-                            USING (
-                                shared.acl_project_visible(project_id)
-                                OR (dataset_code = 'sys_devlog' AND payload->>'visibility' = 'public_safe')
-                            );
-                        CREATE POLICY p_records_insert ON shared.records
-                            FOR INSERT
-                            WITH CHECK (shared.acl_project_visible(project_id));
-                        CREATE POLICY p_records_update ON shared.records
-                            FOR UPDATE
-                            USING (shared.acl_project_visible(project_id))
-                            WITH CHECK (shared.acl_project_visible(project_id));
-                        CREATE POLICY p_records_delete ON shared.records
-                            FOR DELETE
-                            USING (shared.acl_project_visible(project_id));
-                    END IF;
-                END $policy$;
-
                 DO $auth$
                 BEGIN
                     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'logbook_authenticated') THEN
@@ -1411,6 +1404,20 @@ class Database:
                     END IF;
                 END $auth$;
                 """)
+                # RLS 策略唯一来源是 sql/ 迁移 (13 + 19); 此处只做一致性断言, 绝不重建
+                has_acl = await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'shared' AND p.proname = 'acl_project_visible');"
+                )
+                policy_count = await conn.fetchval(
+                    "SELECT count(*) FROM pg_policies WHERE schemaname = 'shared' AND tablename = 'records';"
+                )
+                self._rls_verified = bool(has_acl) and int(policy_count or 0) >= 4
+                if has_acl and not self._rls_verified:
+                    raise RuntimeError(
+                        "shared.records 的 RLS 策略不完整: 策略唯一来源是 sql/ 迁移, "
+                        "请执行 `logbook migrate up` (期望 p_records_select/insert/update/delete 四条)"
+                    )
             self._datasets_and_records_schema_ensured = True
 
     async def upsert_dataset(self, dataset: Dataset) -> dict:
@@ -2019,6 +2026,7 @@ class Database:
         offset: int = 0,
         min_score: float | None = None,
         return_mode: bool = False,
+        search_mode: str | None = None,
     ) -> list[dict] | tuple[list[dict], str]:
         """语义向量与全文混合检索事实数据记录 (支持 768 维 HNSW 余弦与 tsvector 降级)。"""
         await self.ensure_datasets_and_records_schema()
@@ -2034,6 +2042,30 @@ class Database:
                 parsed_min_score = max(0.0, min(1.0, float(min_score)))
             except (TypeError, ValueError):
                 parsed_min_score = None
+
+        mode_name = (search_mode or "legacy").strip().lower()
+        if mode_name in {"hybrid", "hybrid_rrf", "auto", "semantic", "vector", "fulltext", "keyword"}:
+            channels = {
+                "hybrid": ("vector", "fulltext"),
+                "hybrid_rrf": ("vector", "fulltext"),
+                "auto": ("vector", "fulltext"),
+                "semantic": ("vector",),
+                "vector": ("vector",),
+                "fulltext": ("fulltext",),
+                "keyword": ("fulltext",),
+            }[mode_name]
+            return await self._search_fused(
+                project_id=project_id,
+                query_vector=query_vector,
+                query_text=query_text,
+                dataset_code=dataset_code,
+                status=status,
+                limit=limit,
+                offset=max(0, int(offset or 0)),
+                min_score=parsed_min_score,
+                return_mode=return_mode,
+                channels=channels,
+            )
 
         base_conditions = ["project_id = $1"]
         base_params: list[Any] = [project_id]
@@ -2204,6 +2236,226 @@ class Database:
                     d["payload"] = json.loads(d["payload"])
                 results.append(d)
             return (results, "browse") if return_mode else results
+
+    @staticmethod
+    def _validity_factor(payload: dict | None) -> float:
+        """时效加权系数: 已废止/已失效降权, 其余 (含未复核) 保持不变。"""
+        if not isinstance(payload, dict) or not payload:
+            return 1.0
+        validity = str(payload.get("validity") or "").strip().lower()
+        if validity in INVALID_VALIDITY:
+            return VALIDITY_PENALTY
+        abolish = str(payload.get("abolish_date") or "").strip()
+        if abolish:
+            try:
+                if date.fromisoformat(abolish[:10]) <= date.today():
+                    return VALIDITY_PENALTY
+            except ValueError:
+                pass
+        return 1.0
+
+    async def _search_fused(
+        self,
+        *,
+        project_id: str,
+        query_vector: list[float] | None,
+        query_text: str | None,
+        dataset_code: str | None,
+        status: str | list[str] | None,
+        limit: int,
+        offset: int,
+        min_score: float | None,
+        return_mode: bool,
+        channels: tuple[str, ...],
+    ) -> list[dict] | tuple[list[dict], str]:
+        """向量 + 全文双通道召回并按 RRF 融合, 显式暴露 search_mode。
+
+        与旧路径的区别: 旧路径"向量优先, 向量零命中才降级全文", 文号类精确查询
+        永远进不了全文通道; 本路径两路同取再融合, 并保留可解释的 score 供门限过滤。
+        """
+        base_conditions = ["project_id = $1"]
+        base_params: list[Any] = [project_id]
+        if dataset_code:
+            base_params.append(dataset_code.strip().lower())
+            base_conditions.append(f"dataset_code = ${len(base_params)}")
+        if status:
+            if isinstance(status, (list, tuple, set)):
+                st_arr = [str(s).strip().lower() for s in status if s and str(s).strip()]
+                if st_arr:
+                    base_params.append(st_arr)
+                    base_conditions.append(f"status = ANY(${len(base_params)})")
+            else:
+                s_val = str(status).strip().lower()
+                if s_val:
+                    base_params.append(s_val)
+                    base_conditions.append(f"status = ${len(base_params)}")
+
+        wants_text = "fulltext" in channels and bool(query_text and query_text.strip())
+        wants_vector = "vector" in channels and bool(query_vector)
+        if not wants_text and not wants_vector:
+            legacy_rows = await self._search_records_browse(
+                project_id=project_id, limit=limit, offset=offset, dataset_code=dataset_code, status=status
+            )
+            return (legacy_rows, "browse") if return_mode else legacy_rows
+
+        pool = max(HYBRID_POOL_MIN, min(HYBRID_POOL_MAX, limit * HYBRID_POOL_FACTOR))
+        fused: dict[Any, dict[str, Any]] = {}
+        used_channels: list[str] = []
+
+        def merge(row: Any, channel: str, rank: int, value: float) -> None:
+            key = row["id"]
+            entry = fused.get(key)
+            if entry is None:
+                entry = dict(row)
+                payload = entry.get("payload")
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                entry["payload"] = payload if isinstance(payload, dict) else {}
+                entry["_scores"] = {}
+                entry["rrf"] = 0.0
+                entry["channels"] = []
+                fused[key] = entry
+            entry["_scores"][channel] = max(value, entry["_scores"].get(channel, float("-inf")))
+            entry["channels"].append(channel)
+            entry["rrf"] += 1.0 / (HYBRID_RRF_K + rank)
+
+        async with self._pool.acquire() as conn:
+            if wants_vector:
+                probe_sql = (
+                    f"SELECT EXISTS(SELECT 1 FROM shared.records WHERE "
+                    f"{' AND '.join(base_conditions)} AND embedding IS NOT NULL);"
+                )
+                has_vectors = await conn.fetchval(probe_sql, *base_params)
+                if has_vectors:
+                    params = list(base_params)
+                    conditions = list(base_conditions) + ["embedding IS NOT NULL"]
+                    vec_literal = f"[{','.join(str(x) for x in query_vector)}]"
+                    params.append(vec_literal)
+                    vec_idx = len(params)
+                    params.append(pool)
+                    lim_idx = len(params)
+                    sql = f"""
+                        SELECT id, project_id, dataset_code, parent_id, batch_id,
+                               doc_no, entity_name, amount, currency, event_date,
+                               status, payload, created_at, updated_at,
+                               (1 - (embedding <=> ${vec_idx}::vector)) AS score
+                        FROM shared.records
+                        WHERE {' AND '.join(conditions)}
+                        ORDER BY embedding <=> ${vec_idx}::vector ASC
+                        LIMIT ${lim_idx};
+                    """
+                    # pgvector 规划器在宽投影 (含 payload) + 较大 LIMIT 时会改走全表扫描,
+                    # 5k 行实测 390ms -> 28ms。事务内关闭 seqscan 并锁定 ef_search 以稳定走 HNSW。
+                    ef_val = max(40, min(400, pool))
+                    async with conn.transaction():
+                        await conn.execute("SET LOCAL enable_seqscan = off")
+                        await conn.execute(f"SET LOCAL hnsw.ef_search = {ef_val}")
+                        rows = await conn.fetch(sql, *params)
+                    if rows:
+                        used_channels.append("vector")
+                    for rank, row in enumerate(rows, start=1):
+                        merge(row, "vector", rank, float(row["score"]))
+
+            if wants_text:
+                params = list(base_params)
+                conditions = list(base_conditions)
+                q_text = query_text.strip()
+                params.append(q_text)
+                q_idx = len(params)
+                conditions.append(f"tsv_content @@ plainto_tsquery('simple', ${q_idx})")
+                params.append(pool)
+                lim_idx = len(params)
+                sql = f"""
+                    SELECT id, project_id, dataset_code, parent_id, batch_id,
+                           doc_no, entity_name, amount, currency, event_date,
+                           status, payload, created_at, updated_at,
+                           ts_rank_cd(tsv_content, plainto_tsquery('simple', ${q_idx})) AS score
+                    FROM shared.records
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY score DESC, event_date DESC, id DESC
+                    LIMIT ${lim_idx};
+                """
+                rows = await conn.fetch(sql, *params)
+                if rows:
+                    used_channels.append("fulltext")
+                for rank, row in enumerate(rows, start=1):
+                    raw = float(row["score"])
+                    merge(row, "fulltext", rank, raw / (1.0 + raw))
+
+        validity_aware = bool(dataset_code and dataset_code.strip().lower() in VALIDITY_AWARE_DATASETS)
+        results: list[dict[str, Any]] = []
+        for entry in fused.values():
+            payload = entry.get("payload") or {}
+            factor = self._validity_factor(payload) if validity_aware else 1.0
+            best = max(entry["_scores"].values()) if entry["_scores"] else 0.0
+            score = round(best * factor, 4)
+            entry["score"] = score
+            entry["rank_score"] = round(entry["rrf"] * factor, 6)
+            entry.pop("_scores", None)
+            if min_score is not None and score < min_score:
+                continue
+            results.append(entry)
+
+        results.sort(key=lambda r: (r.get("rank_score") or 0.0, r.get("score") or 0.0), reverse=True)
+        page = results[offset : offset + limit]
+
+        if len(used_channels) >= 2:
+            mode = "hybrid_rrf"
+        elif used_channels == ["vector"]:
+            mode = "semantic_vector"
+        elif used_channels == ["fulltext"]:
+            mode = "fulltext_fallback"
+        else:
+            mode = "hybrid_rrf"
+        return (page, mode) if return_mode else page
+
+    async def _search_records_browse(
+        self,
+        *,
+        project_id: str,
+        limit: int,
+        offset: int,
+        dataset_code: str | None = None,
+        status: str | list[str] | None = None,
+    ) -> list[dict]:
+        conditions = ["project_id = $1"]
+        params: list[Any] = [project_id]
+        if dataset_code:
+            params.append(dataset_code.strip().lower())
+            conditions.append(f"dataset_code = ${len(params)}")
+        if status:
+            if isinstance(status, (list, tuple, set)):
+                st_arr = [str(s).strip().lower() for s in status if s and str(s).strip()]
+                if st_arr:
+                    params.append(st_arr)
+                    conditions.append(f"status = ANY(${len(params)})")
+            else:
+                s_val = str(status).strip().lower()
+                if s_val:
+                    params.append(s_val)
+                    conditions.append(f"status = ${len(params)}")
+        params.append(limit)
+        lim_idx = len(params)
+        params.append(offset)
+        off_idx = len(params)
+        sql = f"""
+            SELECT id, project_id, dataset_code, parent_id, batch_id,
+                   doc_no, entity_name, amount, currency, event_date,
+                   status, payload, created_at, updated_at
+            FROM shared.records
+            WHERE {' AND '.join(conditions)}
+            ORDER BY event_date DESC, id DESC
+            LIMIT ${lim_idx} OFFSET ${off_idx};
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, *params)
+        results = []
+        for r in rows:
+            d = dict(r)
+            if isinstance(d.get("payload"), str):
+                d["payload"] = json.loads(d["payload"])
+            results.append(d)
+        return results
 
     async def aggregate_record_stats(
         self,

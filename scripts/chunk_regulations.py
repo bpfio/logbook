@@ -149,6 +149,17 @@ def build_chunks(row, max_piece: int, min_piece: int) -> list[dict]:
         if start >= 0:
             chunk_payload["char_start"] = start
             chunk_payload["char_end"] = start + len(piece)
+        # 继承父单时效字段, 使条款级检索同样能做废止降权 (父单零修改)
+        for field in (
+            "validity",
+            "validity_raw",
+            "validity_review_status",
+            "abolish_date",
+            "effect_level",
+            "effect_level_raw",
+        ):
+            if payload.get(field) is not None:
+                chunk_payload[field] = payload.get(field)
         result.append(
             {
                 "parent_id": row["id"],
