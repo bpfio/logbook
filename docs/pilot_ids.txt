@@ -1,0 +1,64 @@
+# Taxbase 切片试点样本（50 篇，2026-12-03 选定）
+# 选择条件: project_id=taxbase, dataset_code=tax_regulation,
+#           body 长度 > 5000 且包含 "第X条" 条款结构；
+#           按 md5(id) 排序后 ntile(50) 每组取最小 id，确定性可复现。
+# 生成 SQL:
+#   select t.id from (
+#     select min(id) id from (
+#       select id, ntile(50) over (order by md5(id::text)) bucket
+#       from shared.records
+#       where project_id='taxbase' and dataset_code='tax_regulation'
+#         and length(payload->>'body')>5000
+#         and (payload->>'body') ~ '第[一二三四五六七八九十百零〇0-9]+条'
+#     ) s group by bucket
+#   ) t order by t.id;
+3
+7
+15
+19
+24
+30
+39
+49
+67
+68
+69
+70
+72
+73
+85
+98
+99
+163
+248
+276
+305
+488
+524
+585
+638
+781
+792
+797
+861
+1005
+1029
+1041
+1051
+1057
+1062
+1083
+1115
+1135
+1160
+1173
+1221
+1263
+1434
+1465
+1830
+1993
+2258
+3237
+3310
+3533

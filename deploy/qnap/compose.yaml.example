@@ -21,6 +21,7 @@ services:
       - EMBEDDING_API_KEY=${EMBEDDING_API_KEY}
       - EMBEDDING_MODEL_NAME=xop3qwen8bembedding
       - EMBEDDING_DIM=768
+      - EMBEDDING_TIMEOUT=12
       - SSH_USER=sysadmin
       - SSH_HOST=0.0.0.0
       - LOGBOOK_DEFAULT_AGENT_ID=agy

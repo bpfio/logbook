@@ -69,7 +69,8 @@ async def test_mcp_tool_negotiation_response():
             dataset_code="sys_task",
             doc_no="L99",
             entity_name="测试自愈写入",
-            status="running"
+            status="running",
+            payload={"task_id": "L99", "title": "测试自愈写入"},
         )
         assert correct_resp["success"] is True
         assert correct_resp["project"] == "logbook"

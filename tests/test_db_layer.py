@@ -42,7 +42,9 @@ async def test_record_upsert_dedup_actions():
     # 查验单表总数仅为 1
     rows = await db.query_records(PROJ, dataset_code="sys_devlog", doc_no="DEV-99")
     assert len(rows) == 1
-    assert rows[0].payload["problem"] == "p2-changed"
+    row = rows[0]
+    payload = row["payload"] if isinstance(row, dict) else row.payload
+    assert payload["problem"] == "p2-changed"
 
 
 @pytest.mark.asyncio

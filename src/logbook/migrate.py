@@ -19,6 +19,27 @@ MIGRATION_FILE_RE = re.compile(r"^(?P<version>\d{2})_[A-Za-z0-9_]+\.sql$")
 ADVISORY_LOCK_ID = 0x6C6F67626F6F6B
 MIGRATION_TABLE = "public.schema_migrations"
 
+# 迁移 15 与 16 对 v_* 视图的列序定义不同，CREATE OR REPLACE 无法调整列序。
+# 该 shim 仅在 16 尚未应用（全新库）时执行，用于先清掉 15 建出的旧视图。
+_PRE_16_SHIM = """
+DROP VIEW IF EXISTS shared.v_tasks CASCADE;
+DROP VIEW IF EXISTS shared.v_findings CASCADE;
+DROP VIEW IF EXISTS shared.v_waitings CASCADE;
+DROP VIEW IF EXISTS shared.v_batches CASCADE;
+DROP VIEW IF EXISTS shared.v_devlogs CASCADE;
+DROP VIEW IF EXISTS shared.v_rules CASCADE;
+DROP VIEW IF EXISTS shared.v_researches CASCADE;
+DROP VIEW IF EXISTS shared.v_agent_messages CASCADE;
+"""
+
+# 16 只重建 v_*，别名视图由本段补回（全新库路径），保持历史对象兼容。
+_POST_16_ALIASES = """
+CREATE OR REPLACE VIEW shared.devlogs AS SELECT * FROM shared.v_devlogs;
+CREATE OR REPLACE VIEW shared.agent_messages AS SELECT * FROM shared.v_agent_messages;
+CREATE OR REPLACE VIEW shared.researches AS SELECT * FROM shared.v_researches;
+CREATE OR REPLACE VIEW shared.rules AS SELECT * FROM shared.v_rules;
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -248,7 +269,11 @@ async def up(database_url: str | None = None) -> dict[str, object]:
                     started = time.monotonic()
                     sql = migration.path.read_text(encoding="utf-8")
                     async with conn.transaction():
+                        if migration.version == "16":
+                            await conn.execute(_PRE_16_SHIM)
                         await conn.execute(sql)
+                        if migration.version == "16":
+                            await conn.execute(_POST_16_ALIASES)
                         await conn.execute(
                             """
                             INSERT INTO public.schema_migrations

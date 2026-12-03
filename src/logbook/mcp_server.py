@@ -33,7 +33,7 @@ from .models import (
 )
 from .sanitizer import sanitize_text
 from .time_sync import get_beijing_now, format_beijing
-from .vector import get_embedding
+from .vector import get_embedding, is_semantic_embedding
 from .converter import export_devlog_markdown
 from .negotiation import validate_and_negotiate_project, ProjectNegotiationError
 from .errors import tool_error, ToolError, pg_tool_error
@@ -386,7 +386,7 @@ async def get_recent_researches_resource(project: str) -> str:
 
 @mcp.resource("logbook://{project}/mailbox/summary")
 async def get_mailbox_summary_resource(project: str) -> str:
-    """提供指定项目内对讲信箱的未读待办看板与信件编号索引。"""
+    """【已冻结 · DEPRECATED】指定项目内的信箱未读看板（保留兼容，不再推荐使用）。"""
     try:
         proj = await validate_and_negotiate_project(project, is_write=False)
         summaries = await db.get_mailbox_summary(proj)
@@ -607,13 +607,12 @@ def prompt_conduct_research(project: str, topic: str) -> str:
 
 @mcp.prompt("agent_collaborate")
 def prompt_agent_collaborate(project: str, target_file: str, partner_agent: str) -> str:
-    """跨 Agent 协同作业规程：引导排他软锁申请与对讲信件联动。"""
-    return f"""你现在正准备在项目 [{project}] 中修改核心代码文件 [{target_file}]，并与伙伴 [{partner_agent}] 协同作业。
-请严格执行多 Agent 协同正典：
-1. 【排他锁抢占】：在修改前必须先调用 lease_manage(action='acquire', project='{project}', file_path='{target_file}') 申请独占租约；
-2. 【租约冲突规避】：若抢占失败 (返回锁定中)，必须等待或联系持有者释放，严禁强行覆盖写代码；
-3. 【对讲通知】：抢占成功后，必须调用 message_send 向 [{partner_agent}] 发送对讲信件，说明修改目的与预计耗时；
-4. 【用后即释】：代码修改与测试验收通过后，必须调用 lease_manage(action='release', project='{project}', file_path='{target_file}') 及时释放租约。"""
+    """【已冻结】软锁租约与对讲联动规程已从默认工作流移除。"""
+    return (
+        f"多 Agent 软锁租约与对讲信箱已于 2026-12 冻结。在项目 [{project}] 修改 "
+        f"[{target_file}] 时，请使用 git 分支或独立 worktree 做并发隔离；"
+        f"完成后运行 scripts/gate.sh unit 并回写 docs/DEVLOG.md。"
+    )
 
 
 # =============================================================================
@@ -995,30 +994,8 @@ async def brief(project: str, devlog_limit: int = 5) -> dict:
         if isinstance(d, dict):
             lines.append(f"D: [{d.get('id')}] {d.get('title')}")
 
-    try:
-        mailbox_summary = await db.get_mailbox_summary(proj)
-    except Exception:
-        mailbox_summary = []
-
-    # 多用户: 本人未读角标 (信箱 RLS 下 summary 仅含本人; legacy 模式保持全量概览)
-    me_unread = None
-    me = os.getenv("LOGBOOK_AGENT_ID", "").strip()
-    if me:
-        try:
-            me_unread = await db.count_agent_unread(me, proj)
-            lines[0] += f" my_unread={me_unread}"
-        except Exception:
-            me_unread = None
-
-    unread_msgs_total = sum(m.get("unread_count", 0) for m in mailbox_summary)
-    if mailbox_summary:
-        lines[0] += f" mailbox_unread={unread_msgs_total}"
-        for m in mailbox_summary:
-            ids_preview = ",".join(str(i) for i in (m.get("unread_ids") or [])[:5])
-            lines.append(f"M: {m.get('to_agent')} unread={m.get('unread_count')} ids=[{ids_preview}]")
-    data["mailbox_summary"] = mailbox_summary
-    if me_unread is not None:
-        data["my_unread"] = me_unread
+    # 信箱功能已冻结（2026-12）：开工简报不再展示未读计数与信件索引，
+    # 相关数据与工具保留以兼容历史调用，但不再作为默认工作流的一部分。
 
     return {
         "success": True,
@@ -1048,7 +1025,7 @@ async def message_send(
     allow_cross_project: bool = False,
     full: bool = False,
 ) -> dict:
-    """向目标 Agent 发送对讲信件或任务指派通知。
+    """【已冻结 · DEPRECATED】向目标 Agent 发送对讲信件或任务指派通知（保留兼容，不再新增能力）。
 
     字段说明:
     - project: 必填。归属项目代号。
@@ -1124,7 +1101,7 @@ async def message_inbox(
     include_archived: bool = False,
     allow_cross_project: bool = True,
 ) -> dict:
-    """查收指定 Agent 的独立信箱 (未读/全部消息)。
+    """【已冻结 · DEPRECATED】查收指定 Agent 的独立信箱（保留兼容，不再新增能力）。
 
     字段说明:
     - agent_name: 必填。要查收信箱的 Agent 身份名称 (如 'zcode')。
@@ -1226,7 +1203,7 @@ async def lease_acquire(
     agent_ip: str | None = None,
     allow_cross_project: bool = False,
 ) -> dict:
-    """申请代码文件修改租约 (防并发写冲突软锁)。
+    """【已冻结 · DEPRECATED】申请代码文件修改租约（保留兼容，2026-12 起不再推荐）。
 
     字段说明:
     - project: 必填。项目代号。
@@ -1278,7 +1255,7 @@ async def lease_release(
     file_path: str,
     allow_cross_project: bool = False,
 ) -> dict:
-    """释放已持有的代码文件修改租约。
+    """【已冻结 · DEPRECATED】释放已持有的代码文件修改租约（保留兼容）。
 
     字段说明:
     - project: 必填。项目代号。
@@ -1310,7 +1287,7 @@ async def lease_query(
     project: str,
     allow_cross_project: bool = False,
 ) -> dict:
-    """查询指定项目当前所有处于生效中的文件修改租约。"""
+    """【已冻结 · DEPRECATED】查询项目内生效租约（保留兼容）。"""
     proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
     leases = await db.query_file_leases(project_id=proj)
     return {
@@ -1579,7 +1556,9 @@ async def record_upsert(
         txt = extract_record_embed_text(record)
         if txt:
             emb = await get_embedding(txt)
-            record.embedding = emb.embedding
+            # 只有真实语义向量才允许入库，伪向量/失败一律留空由全文检索兜底
+            if is_semantic_embedding(emb):
+                record.embedding = emb.embedding
 
     res = await db.upsert_record(record, patch=patch)
     for k in ("event_date", "created_at", "updated_at"):
@@ -1589,6 +1568,7 @@ async def record_upsert(
         res["amount"] = float(res["amount"])
     return {
         "success": True,
+        "project": proj,
         "action": "upserted",
         "record": res,
     }
@@ -1861,6 +1841,7 @@ async def record_search(
     if not s_query or not s_query.strip():
         return tool_error("INVALID_ARGUMENT", "query 不能为空！", tool="record_search")
     embed_res = await get_embedding(s_query)
+    query_vector = embed_res.embedding if is_semantic_embedding(embed_res) else None
 
     st = None
     if status is not None:
@@ -1876,7 +1857,7 @@ async def record_search(
         st = validated if len(validated) > 1 else validated[0]
     rows, search_mode = await db.search_records(
         project_id=proj,
-        query_vector=embed_res.embedding,
+        query_vector=query_vector,
         query_text=s_query,
         dataset_code=dataset_code,
         status=st,
@@ -1902,6 +1883,8 @@ async def record_search(
         "dataset_code": dataset_code,
         "query": s_query,
         "search_mode": search_mode,
+        "embedding_source": embed_res.source,
+        "embedding_reason": embed_res.reason,
         "min_score": min_score,
         "total": len(items),
         "items": items,
@@ -2010,7 +1993,8 @@ async def records_bulk_upsert(
             txt = extract_record_embed_text(rec)
             if txt:
                 emb = await get_embedding(txt)
-                rec.embedding = emb.embedding
+                if is_semantic_embedding(emb):
+                    rec.embedding = emb.embedding
 
         data_records.append(rec)
 
@@ -2159,7 +2143,7 @@ async def message_action(
     agent_name: str | None = None,
     project: str | None = None,
 ) -> dict:
-    """统一对讲信箱信件状态流转 (标记已读、归档、取消归档)。
+    """【已冻结 · DEPRECATED】统一对讲信箱信件状态流转（保留兼容，不再新增能力）。
 
     字段说明:
     - action: 必填。'read'=标记为已读; 'archive'=移入归档箱; 'unarchive'=移出归档箱。
@@ -2187,7 +2171,7 @@ async def lease_manage(
     duration_seconds: int = 300,
     allow_cross_project: bool = False,
 ) -> dict:
-    """统一代码/文件协同软锁防冲突管理 (获取、释放、查询活动租约)。
+    """【已冻结 · DEPRECATED】统一代码文件软锁管理（保留兼容，2026-12 起不再推荐）。
 
     字段说明:
     - action: 必填。'acquire'=抢占/续期租约; 'release'=主动释放租约; 'query'=查询当前活动租约。

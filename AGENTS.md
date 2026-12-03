@@ -85,3 +85,15 @@
 1. **开工必读**：每次批次或任务开工前，必须通读 `docs/DEVLOG.md` 了解当前所有未结任务与最新状态；
 2. **动态维护**：开工时标记为 `running`，办结时必须附带提交 commit hash 和验证证据，不可遗漏；
 3. **最新在前**：`docs/DEVLOG.md` 永远保持最新批次在顶部。
+
+---
+
+## 七、 项目长期记忆（agy 会话蒸馏）
+
+完整档案见 [docs/AGENT_MEMORY.md](docs/AGENT_MEMORY.md)（事故机理、接口契约、代码坑位、会话索引）。开工时除 DEVLOG 外，建议先扫一遍"事故档案"与"MCP 接口契约"两节。以下为最高频的红线要点：
+
+1. **生产拓扑**：QNAP 双容器，`logbook-app`（512M，AsyncSSH 22 + SSE 8000）与 `logbook-postgres`（128M）；postgres 通过 `network_mode: "service:logbook-app"` 共享 app 网络命名空间。
+2. **内存模型**：约 90MB 基座 + 每并发 MCP 会话 40~60MB。app 发生 OOM 重启后，必须 `docker compose down && docker compose up -d` 对齐 netns，只重启 app 会让 postgres 留在旧 netns，引发 5432 拒绝连接与无限重启。
+3. **故障语义**：客户端 `exit status 247` = 子进程被 `SIGKILL(9)`（`256 - 9`），先查 Cgroup OOM 与 dmesg；22 端口本为 AsyncSSH，裸 shell 被白名单断开属设计；客户端报错也要排除上游模型 401 等非 MCP 因素。
+4. **写入契约**：`record_upsert` 顶层只收强脊梁字段，业务字段必须进 `payload`；局部更新用 `patch=True`；按 `id` 更新可省略 `doc_no`，新增必填；未声明参数会触发 FastMCP `extra_forbidden`。写超时先回读再重试（事务先提交，向量化在后）。
+5. **向量维度**：现行 `shared.records` 为 768 维；本文件第二节"512 维"仅指旧 `devlogs` 表，描述新表时勿沿用。

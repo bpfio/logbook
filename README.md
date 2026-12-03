@@ -114,10 +114,9 @@ Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面
 * `group_manage(action, group_name, agent_name, project, ...)`：RBAC 多用户与群组权限管理 (`upsert`, `grant`, `revoke`, `add_member`, `remove_member`, `query_groups`, `query_principals`)
 
 ### 3. 智能体协同通信与代码互斥
-* `message_send(project, to_agent, subject, content, ...)`：跨 Agent 异步信箱点对点发送（带收件箱容量防灌爆校验 `acl_mailbox_has_room`）
-* `message_inbox(agent_name, unread_only, limit)`：异步信箱收件箱查阅与角标统计
+* 信箱工具（`message_send` / `message_inbox` / `message_action`）已于 2026-12 冻结：接口保留以兼容历史调用，但不再出现在开工简报与推荐工作流中。
 * `message_action(action, message_id)`：邮件状态流转管理 (`read` 已读核销, `archive` 归档/解归档)
-* `lease_manage(action, file_path, ...)`：代码文件并发软锁租约管理 (`acquire`, `release`, `renew`, `list`)，防止多 Agent 并发写冲突
+* 文件租约工具（`lease_acquire` / `lease_release` / `lease_query` / `lease_manage`）已于 2026-12 冻结：并发修改改用 git 分支或独立 worktree 隔离。
 
 ### 4. 全局概览与正典导出
 * `logbook_brief(project)`：一次调用返回全项目 open tasks/findings/waitings + running 批次 + 最近 devlog 标题的 brief digest，单包严格 ≤2K token

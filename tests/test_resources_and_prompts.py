@@ -46,13 +46,14 @@ def test_prompt_conduct_research_five_elements_and_discipline():
 
 
 def test_prompt_agent_collaborate_workflow():
-    """验证跨 Agent 协同规程模板强制排他锁、对讲信件与释放闭环。"""
+    """验证协同规程已冻结软锁/信箱，改为分支或 worktree 隔离指引。"""
     p = prompt_agent_collaborate("bpfio/logbook", "src/logbook/db.py", "zcode")
     assert "bpfio/logbook" in p
     assert "src/logbook/db.py" in p
-    assert "zcode" in p
-    assert "lease_manage" in p
-    assert "message_send" in p
+    assert "冻结" in p
+    assert "worktree" in p
+    assert "lease_manage" not in p
+    assert "message_send" not in p
 
 
 def test_existing_prompts_intact():

@@ -17,8 +17,6 @@ services:
       - work_mem=4MB
     ports:
       - "127.0.0.1:${LOGBOOK_TEST_DB_PORT:-15432}:5432"
-    volumes:
-      - ../../sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test:
         - CMD-SHELL

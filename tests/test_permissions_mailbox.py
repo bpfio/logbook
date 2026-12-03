@@ -49,7 +49,10 @@ async def _hard_reset():
         await conn.execute(
             "DELETE FROM shared.agent_messages WHERE from_agent LIKE 'mu_%' OR to_agent LIKE 'mu_%'"
         )
-        await conn.execute("DELETE FROM shared.devlogs WHERE project_id IN ($1, $2)", P_OPEN, P_CLOSED)
+        await conn.execute(
+            "DELETE FROM shared.records WHERE dataset_code = 'sys_devlog' AND project_id IN ($1, $2)",
+            P_OPEN, P_CLOSED,
+        )
         await conn.execute("DELETE FROM shared.groups WHERE group_name LIKE 'mu_%'")
         await conn.execute("DELETE FROM shared.principals WHERE agent_name LIKE 'mu_%'")
         dbname = await conn.fetchval("SELECT current_database()")
@@ -122,7 +125,7 @@ async def test_02_legacy_open_project_visible_to_all():
     assert task["doc_no"] == "MU-T-OPEN"
     await _become(CAROL)
     tasks = await db.query_records(P_OPEN, dataset_code="sys_task")
-    assert any(t.doc_no == "MU-T-OPEN" for t in tasks)
+    assert any((t["doc_no"] if isinstance(t, dict) else t.doc_no) == "MU-T-OPEN" for t in tasks)
 
 
 @pytest.mark.asyncio
@@ -205,13 +208,15 @@ async def test_07_devlog_group_visibility_and_public_safe():
 
     await _become(BOB)
     found = await db.query_records(P_CLOSED, dataset_code="sys_devlog", query_text="note")
-    titles = {d.entity_name for d in found}
+    titles = {(d["entity_name"] if isinstance(d, dict) else d.entity_name) for d in found}
     assert "mu-open-note" in titles
     assert "mu-group-note" not in titles
 
     await _become(ALICE)
     mine = await db.query_records(P_CLOSED, dataset_code="sys_devlog", query_text="note")
-    assert {"mu-group-note", "mu-open-note"} <= {d.entity_name for d in mine}
+    assert {"mu-group-note", "mu-open-note"} <= {
+        (d["entity_name"] if isinstance(d, dict) else d.entity_name) for d in mine
+    }
 
 
 @pytest.mark.asyncio

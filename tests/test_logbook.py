@@ -85,13 +85,16 @@ async def test_database_crud_and_duration():
 
     queried_subs = await db.query_records("test_proj", dataset_code="sys_task", parent_id=saved["id"])
     assert len(queried_subs) == 1
-    assert queried_subs[0].doc_no == "TEST-01.1"
+    sub = queried_subs[0]
+    assert (sub["doc_no"] if isinstance(sub, dict) else sub.doc_no) == "TEST-01.1"
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_devlog_record_and_search():
+async def test_devlog_record_and_search(monkeypatch):
     """测试根因四要素手记录入与向量/全文检索。"""
+    # 离线集成测试显式开启确定性伪向量，生产环境默认禁用
+    monkeypatch.setenv("LOGBOOK_ALLOW_PSEUDO_VECTOR", "1")
     vec_res = await get_embedding("xdp reconcile EBUSY bpf_link")
     assert vec_res.embedding is not None
     assert len(vec_res.embedding) == 768
@@ -121,4 +124,5 @@ async def test_devlog_record_and_search():
         limit=3
     )
     assert len(hits) >= 1
-    assert "EBUSY" in hits[0].entity_name
+    hit = hits[0]
+    assert "EBUSY" in (hit["entity_name"] if isinstance(hit, dict) else hit.entity_name)

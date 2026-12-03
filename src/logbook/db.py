@@ -540,6 +540,15 @@ class Database:
                 ("researches", "SELECT, INSERT, UPDATE"),
                 ("datasets", "SELECT, INSERT, UPDATE"),
                 ("records", "SELECT, INSERT, UPDATE, DELETE"),
+                # 正典直读视图 (16 迁移重建后会丢失原授权，需每次引导补齐)
+                ("v_tasks", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_findings", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_waitings", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_batches", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_devlogs", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_rules", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_researches", "SELECT, INSERT, UPDATE, DELETE"),
+                ("v_agent_messages", "SELECT, INSERT, UPDATE, DELETE"),
             ):
                 if await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", f"shared.{table}"):
                     await conn.execute(f"GRANT {privs} ON shared.{self._qi(table)} TO {auth};")
@@ -1132,7 +1141,9 @@ class Database:
                 WHERE id = $1;
             """, row["id"], new_status, json.dumps(p, ensure_ascii=False), now)
 
-            v_row = await conn.fetchrow("SELECT * FROM shared.v_agent_messages WHERE id = $1;", message_id)
+            # 视图 id 取 COALESCE(payload.message_id, 记录ID)，与入参 message_id 未必同源；
+            # 用物理记录 ID 精确回读，避免"更新成功但返回 None"。
+            v_row = await conn.fetchrow("SELECT * FROM shared.v_agent_messages WHERE record_id = $1;", row["id"])
             return AgentMessage(**dict(v_row)) if v_row else None
 
     async def count_agent_unread(
@@ -1164,7 +1175,10 @@ class Database:
         await self.ensure_messaging_schema()
         now = get_beijing_now()
         msg_key = str(message_id)
-        async with self._pool.acquire() as conn:
+        # 信箱是点对点隐私边界：收件人可能不在项目组内，数据面 RLS 会误拦截。
+        # 这里用系统面读取，并由下方显式 payload->>'to_agent' = 收件人 条件做鉴权。
+        spool = await self._acquire_system()
+        async with spool.acquire() as conn:
             row = await conn.fetchrow("""
                 SELECT id, payload, status FROM shared.records
                 WHERE dataset_code = 'sys_message'
@@ -1371,7 +1385,10 @@ class Database:
 
                         CREATE POLICY p_records_select ON shared.records
                             FOR SELECT
-                            USING (shared.acl_project_visible(project_id));
+                            USING (
+                                shared.acl_project_visible(project_id)
+                                OR (dataset_code = 'sys_devlog' AND payload->>'visibility' = 'public_safe')
+                            );
                         CREATE POLICY p_records_insert ON shared.records
                             FOR INSERT
                             WITH CHECK (shared.acl_project_visible(project_id));
@@ -1754,8 +1771,7 @@ class Database:
                 existing_rows = await conn.fetch(
                     """
                     SELECT id, dataset_code, doc_no FROM shared.records
-                    WHERE project_id = $1 AND dataset_code = ANY($2) AND doc_no = ANY($3)
-                      AND parent_id IS NULL;
+                    WHERE project_id = $1 AND dataset_code = ANY($2) AND doc_no = ANY($3);
                     """,
                     proj, dataset_codes, doc_nos
                 )
@@ -1799,7 +1815,9 @@ class Database:
 
                     vec_literal = f"[{','.join(str(x) for x in r.embedding)}]" if r.embedding else None
 
-                    target_id = existing_map.get((r.dataset_code, r.doc_no)) if r.parent_id is None else None
+                    # 子记录（parent_id 非空）同样按 (dataset_code, doc_no) 幂等更新，
+                    # 否则切片等派生数据重跑会撞唯一索引而中断。
+                    target_id = existing_map.get((r.dataset_code, r.doc_no))
                     if target_id is not None:
                         await conn.execute(
                             update_sql,

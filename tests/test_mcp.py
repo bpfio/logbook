@@ -32,6 +32,8 @@ async def test_mcp_record_flow():
         entity_name="测试 MCP 任务流水",
         status="running",
         payload={
+            "task_id": "MCP-01",
+            "title": "测试 MCP 任务流水",
             "priority": "P1",
             "task_type": "feat",
             "assignee": "agy-lead",

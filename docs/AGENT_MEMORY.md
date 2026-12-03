@@ -1,0 +1,146 @@
+# Logbook 项目长期记忆（agy 会话蒸馏）
+
+> 来源：agy CLI 在 `/home/yupeng/logbook` 工作区的 15 个会话（2026-10-07 ~ 2026-11-25），
+> 经 `~/.gemini/antigravity-cli/conversation_summaries.db` 抽取结论段，
+> 于 2026-12-03 对照当前代码与 `docs/DEVLOG.md` 复核后蒸馏。
+>
+> 使用约定：本文件是"经验记忆"，不是事实源。与当前代码、`docs/DEVLOG.md` 冲突时，以后两者为准。
+> 生产地址一律使用占位符，遵守 AGENTS.md 第五节脱敏铁律。
+
+---
+
+## 一、项目现状快照（2026-12-03 核实）
+
+- 版本：`0.8.1`（`pyproject.toml` 与 `src/logbook/__init__.py` 已对齐）
+- 形态：Python MCP 服务端，QNAP 生产双容器；SSH Stdio（AsyncSSH，22 端口）+ HTTP SSE（8000）双通道
+- MCP 工具：14 个核心正典原语（0.8.0 起由 46 个归一）
+- 存储：PostgreSQL 18.6 + pgvector；`shared.datasets`（元数据）+ `shared.records`（强脊梁 + JSONB 软肋骨）双表底座
+- 内存配额：`logbook-app` 512M、`logbook-postgres` 128M（`deploy/qnap/compose.yaml:17`、`:51`）
+
+## 二、架构由来：为什么从 DEVLOG.md 走到数据库
+
+agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，归纳出四个致命痛点：
+
+1. 多 Agent 并行都要改文件顶部的台账行，Git 合并冲突频繁；
+2. 文档随研发线性膨胀（20KB+），每次开工通读消耗大量上下文；
+3. Markdown 表格无强类型约束与状态机校验（状态拼错、缺 commit 也标 closed）；
+4. 深层排障经验沉在纯文本里，无法语义检索复用。
+
+这四点直接促成了 logbook 的领域模型：tasks / findings / waitings / batches / devlogs / rules；
+0.6.0 又归一为 `shared.datasets` + `shared.records` 双表，旧表以视图兼容。
+
+## 三、生产拓扑与容量模型
+
+- 拓扑：QNAP TS-453D 宿主机（管理面 `<nas-host>`）承载两个容器；
+  `logbook-app` 持有 macvlan 独立 IP `<logbook-ip>`，对外暴露 22（AsyncSSH）与 8000（SSE）；
+  `logbook-postgres` 通过 `network_mode: "service:logbook-app"` 共享 app 的网络命名空间
+  （`deploy/qnap/compose.yaml:45`）。
+- 内存模型：SSH 服务端基座约 80~90MB；每来一个 MCP 客户端连接，
+  `ssh_server.py` 用 `asyncio.create_subprocess_exec` 拉起一个 `python -m logbook.cli mcp` 子进程，
+  各加载 FastMCP + Pydantic v2 + asyncpg + 向量客户端，单进程约 40~60MB。
+  即 `总内存 ≈ 90MB + N × 50MB`，N 为并发会话数。
+- postgres 128M 的由来：`maintenance_work_mem` 默认 64MB，autovacuum 与 HNSW 修剪随时可能申请，
+  48M 配额下空载即占 70%，余量仅 14MB，故 2026-11-03 提升至 128M。
+
+## 四、事故档案（按发生顺序）
+
+### 4.1 2026-11-03：96M 配额 OOM，客户端表现为 `exit status 247`
+
+- 现象：MCP 调用随机中断，客户端报 `unexpectedly closed: exit status 247`。
+- 根因：容器 96M 硬配额触发内核 Cgroup OOM Killer，对 Python 子进程投递 `SIGKILL(9)`；
+  AsyncSSH 把 `-9` 按无符号单字节回传：`256 - 9 = 247`。
+- 处置：`logbook-app` 96M → 256M（DEVLOG 任务 `L-OPS-256`，commit `8f2cc37`）。
+
+### 4.2 2026-11-03：postgres 48M 逼近上限
+
+- 空载 33.8MiB / 48MiB（70.4%），`shared_buffers` 懒加载会自然爬坡，autovacuum 可瞬时申请 64MB。
+- 处置：48M → 128M（`L-OPS-DB128`）。
+
+### 4.3 2026-11-25：256M 仍被击穿，引发 netns 断裂与重启死循环
+
+- 触发：9 个 Python 进程（1 主 + 8 会话子进程）RSS + Swap 合计超 400MB，击穿 256M。
+- 连锁：`logbook-app` 被 OOM 杀死后由 Docker 自动拉起，获得新网络命名空间；
+  `logbook-postgres` 已运行 9 天，仍留在旧 netns → 双容器网络断裂。
+- 表现：app 启动时连 `127.0.0.1:5432` 迁移校验失败（`ConnectionRefusedError`），重试 60 次后退出，
+  反复重启 31+ 次，22 端口始终未监听，所有 MCP 连接被拒绝。
+- 处置：`compose.yaml` 512M（备份 `compose.yaml.bak_20261125_oom`）+
+  `docker compose down && docker compose up -d` 强制对齐 netns；
+  `compose.yaml.example` 同步 512M，保持 SSOT；commit `2aacf29`，检查点 `CHK-20261125-OOM-HEAL`。
+- 铁律：**app 发生 OOM 重启后，必须双容器协同重建（down/up），只 `up -d` 或只重启 app 会留下 netns 脱节。**
+
+## 五、agy 踩过并纠正的误判（排障时先排除）
+
+1. 22 端口由 AsyncSSH 应答不是入侵或故障，是容器设计；该容器本就不装 OpenSSH。
+2. 裸 `ssh <logbook-ip> "echo ok"` 认证后立刻断开，是命令白名单（仅 `mcp` 与 `logbook <subcommand>`）在拦截，不是通道坏了。
+3. 客户端"崩溃"未必是服务端问题：2026-11-25 一次实际是 CodeBuddy 上游模型 401，
+   MCP 侧日志显示 `doConnect OK ... tools: 14`。先分层定位再下结论。
+4. `exit status 247` 优先查 Cgroup OOM 与 dmesg，不要先怀疑网络。
+5. 单次检索慢/超时，先看是否返回了巨型 `payload`（法规全文可达数百 KB），而不是先怀疑 pgvector 索引失效。
+
+## 六、MCP 接口契约（以 v0.8.1 代码为准）
+
+- `record_upsert`（`src/logbook/mcp_server.py:1418`）
+  - 顶层只收强脊梁字段；业务属性必须放 `payload`，平铺到顶层会被 Pydantic `extra_forbidden` 拒绝。
+  - `patch=True`（`:1432`）为局部合并，避免整份 payload 覆盖导致静默丢字段；缺省仍是全量覆盖。
+  - 按 `id` 更新可省略 `doc_no`；新增必须提供 `doc_no`。
+  - 写超时先回读：事务先提交，向量化在后，网络抖动时"报错但已落库"很常见。
+- `record_query`（`:1599`）
+  - 支持 `id` 标量或数组（`:1647`）；`payload_filter` 走 PostgreSQL `@>` 包含检索。
+  - `order_by`（`:1617`）缺省 `id_desc`（`event_date DESC, id DESC`，最新在前），可传 `asc/id_asc` 正序追溯。
+- `record_search`（`:1818`）
+  - 768 维 HNSW 余弦召回，`min_score` 缺省 0.40；`status` 支持数组。
+  - 大文本数据集建议用 `fields` 投影，别把整段法规全文拉回客户端。
+- 数据集字段契约不要猜：用 `dataset_manage(action="query", code=...)` 或资源 `logbook://schema/fields`。
+
+## 七、代码级坑位（历史事故，已修复，改动时防回归）
+
+| 坑位 | 机理 | 现状 |
+|---|---|---|
+| `record_search` 报 `42P18` | 向量召回 0 命中时 fallthrough 到降级分支，`params` 被重复追加，SQL 未引用 `$2` 导致 PG 无法推断类型 | 0.5.3 修复（`L-REC-FIX`），各分支独立构建参数 |
+| 大单据导致 SSH 管道假死 | `StreamReader` 默认单行上限 64KB，超限抛 `ValueError: Chunk exceed the limit`，连接永久挂起 | 已显式 `limit=4MB`（`src/logbook/ssh_server.py:387`） |
+| 查询 10s 超时 | `command_timeout` 硬编码 10s，taxbase 大 payload 回表易超时 | 现为 `LOGBOOK_COMMAND_TIMEOUT`，缺省 20s（`src/logbook/db.py:137`） |
+| 更新丢字段 | `payload = $11::jsonb` 全量覆盖 | 0.8.1 增 `patch=True` 浅合并 + 重新 Schema 校验 |
+| 按 `id` 更新却必须带 `doc_no` | 读写字段不对称 | 0.8.1 解耦，按 id 更新可省略单号 |
+| `extra_forbidden` 频发 | FastMCP 严格校验未声明参数（如给 `dataset_manage` 传 `project`） | 0.8.0 起为高频工具补宽容参数，仍应只传文档声明的字段 |
+
+## 八、工程纪律（agy 的稳定实践，建议沿用）
+
+1. 先读 `docs/DEVLOG.md` 顶部，再动代码；方案先行，生产写操作先获批。
+2. 收口三件套：DEVLOG 任务置 `closed` + commit + 验证证据；复杂事故另写 `docs/session_state_YYYY-MM-DD.md`。
+3. 编排配置双写：`deploy/qnap/compose.yaml` 与 `.example` 必须同步，避免 SSOT 漂移。
+4. 门禁：`bash scripts/gate.sh unit`（必要时 `full`），全绿才提交。
+5. 版本号三处对齐：`pyproject.toml`、`src/logbook/__init__.py`、镜像 tag。
+6. 对外文档与提交一律脱敏：真实内网地址替换为 RFC 5737 保留地址（`L-PUB-080` 做过全量清洗）。
+
+## 九、已知口径漂移（改动前先核实）
+
+- 向量维度：`AGENTS.md` 第二节写"512 维"，指的是旧 `devlogs` 表（`sql/01_init.sql:45`）；
+  现行事实底座 `shared.records` 为 768 维（`src/logbook/db.py:1354`、`src/logbook/models.py:189`）。
+  描述新表时用 768 维，勿沿用 512。
+- 提交哈希：部分会话记录的 hash 与 DEVLOG 登记不完全一致（可能经过重写/合并），
+  引用时以 `git log` 与 DEVLOG 为准。
+
+## 十、开工会话索引（便于回读原始上下文）
+
+全部位于 `~/.gemini/antigravity-cli/conversations/<id>.db`，摘要库为同目录 `conversation_summaries.db`。
+
+| 日期 | 会话 | 主题与可复用价值 |
+|---|---|---|
+| 2026-10-07 | `3181e4ad` | brix DEVLOG 逆向 → logbook 数据模型设计（架构由来） |
+| 2026-10-08 | `4def99d4` | L10 五线优化收口（去重、状态机、错误面） |
+| 2026-10-08 | `393fa323` | 本机即 `cliserver`(hostname `xhub`)；agy 的 logbook MCP 配置与联通验证 |
+| 2026-10-08 | `3824592d` | 远端 zcode 接入 logbook 的 stdio/SSH 配置范式 |
+| 2026-10-10 | `ac8b1f41` | v0.3.0 信箱/租约（L13）落地状态 |
+| 2026-10-19 | `46054218` | MCP 健康检查方法（rule_query/brief/task_query/devlog_search） |
+| 2026-10-19 | `79100d68` | 0.5.0 上线前审查、gate 5/5、F-REL-01/02 |
+| 2026-11-01 | `3898624d` | 容器停机排查范式（ping/ARP/SSH 三段定位） |
+| 2026-11-03 | `94039356` | 96M OOM、exit 247 数学推导、三大误判纠正 |
+| 2026-11-09 | `bc8ce5b5` | record_search 42P18、64KB 管道、10s 超时的根因穿透 |
+| 2026-11-16 | `85d74247` | 读写不对称、payload 覆盖、doc_no 绑定的逐行核验 |
+| 2026-11-25 | `f80fdb7b` | 256M OOM → netns 断裂 → 512M 修复全过程与 9 进程快照 |
+| 2026-11-25 | `82d89179` | "MCP 又崩了"实为 CodeBuddy 401 的误判复盘 |
+| 2026-10-19 | `4a74a18e` | agy 配额机制（与项目无关，可跳过） |
+| 2026-10-19 | `22d9a442` | CodeBuddy 升级（与项目无关，可跳过） |
+
+> 注：表中 15 条对应工作区 `file:///home/yupeng/logbook` 的全部 agy 会话；
+> 最后两行为非项目主题，仅保留索引以备追溯。

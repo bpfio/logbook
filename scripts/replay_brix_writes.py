@@ -179,14 +179,14 @@ IDEMPOTENCY_MARKERS = ("cached", "reused", "dedup", "updated", "existing", "idem
 
 
 async def count_findings(session, fid: str) -> int:
-    res = await session.call_tool("record_query", {"project": PROJECT, "dataset_code": "sys_finding", "limit": 500})
+    res = await session.call_tool("record_query", {"project": PROJECT, "dataset_code": "sys_finding", "limit": 200})
     obj = _obj(res)
     records = obj.get("records") or obj.get("items") or []
     return sum(1 for it in records if it.get("doc_no") == fid or (it.get("payload") or {}).get("id") == fid)
 
 
 async def count_waitings(session, wid: str) -> int:
-    res = await session.call_tool("record_query", {"project": PROJECT, "dataset_code": "sys_waiting", "limit": 500})
+    res = await session.call_tool("record_query", {"project": PROJECT, "dataset_code": "sys_waiting", "limit": 200})
     obj = _obj(res)
     records = obj.get("records") or obj.get("items") or []
     return sum(1 for it in records if it.get("doc_no") == wid or (it.get("payload") or {}).get("id") == wid)
@@ -219,7 +219,8 @@ async def seed_prereq_tasks(session, results: list) -> set:
             "doc_no": t["id"],
             "entity_name": t.get("title", ""),
             "status": t.get("status", "open"),
-            "payload": t,
+            # 0.7+ 起 sys_task 契约要求 task_id/title 必填
+            "payload": {**t, "task_id": t.get("task_id") or t["id"], "title": t.get("title") or t["id"]},
         })
         o = _obj(r)
         ok = (not o.get("isError")) and (not getattr(r, "is_error", False))
@@ -233,6 +234,11 @@ async def seed_prereq_tasks(session, results: list) -> set:
 async def replay_finding(session, entry: dict, results: list, prereq_ok: set) -> None:
     fid = entry["id"]
     payload = {**entry["payload"]}
+    # 0.7+ 起 sys_finding 契约要求 summary 必填，历史 brix payload 用的是 detail/description
+    if not str(payload.get("summary") or "").strip():
+        payload["summary"] = str(
+            payload.get("detail") or payload.get("description") or payload.get("title") or f"finding {fid}"
+        )
     det = ""
     if payload.get("task_id") and payload["task_id"] not in prereq_ok:
         det = f" [task_id={payload['task_id']} 前置登记失败, 剥离悬空关联后重放]"
@@ -279,6 +285,11 @@ async def replay_finding(session, entry: dict, results: list, prereq_ok: set) ->
 async def replay_waiting(session, entry: dict, results: list) -> None:
     wid = entry["id"]
     payload = {**entry["payload"]}
+    # 0.7+ 起 sys_waiting 契约要求 description 必填
+    if not str(payload.get("description") or "").strip():
+        payload["description"] = str(
+            payload.get("detail") or payload.get("summary") or payload.get("title") or f"waiting {wid}"
+        )
     before = await count_waitings(session, wid)
 
     r1 = await session.call_tool("record_upsert", {

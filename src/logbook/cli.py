@@ -12,6 +12,7 @@
 import sys
 import os
 import asyncio
+import time
 import click
 from rich.console import Console
 from rich.table import Table
@@ -20,6 +21,7 @@ from .db import db
 from .time_sync import check_clock_drift, get_beijing_now, format_beijing
 from .converter import import_devlog_markdown, export_devlog_markdown
 from .negotiation import validate_and_negotiate_project, ProjectNegotiationError
+from .vector import get_embedding, is_semantic_embedding
 
 console = Console()
 
@@ -145,7 +147,25 @@ def doctor():
         except Exception as e:
             console.print(f" [red]✘[/red] PostgreSQL 连接失败: {e}")
 
-        # 3. 内存开销核验 (通过 docker 检查)
+        # 3. 向量嵌入链路核验 (真向量 / 降级一目了然)
+        try:
+            t0 = time.perf_counter()
+            emb = await get_embedding("logbook doctor embedding probe")
+            elapsed = int((time.perf_counter() - t0) * 1000)
+            if is_semantic_embedding(emb):
+                console.print(
+                    f" [green]✔[/green] 向量嵌入: [bold]{emb.source}[/bold] 就绪"
+                    f" ({len(emb.embedding or [])} 维, {elapsed}ms)"
+                )
+            else:
+                console.print(
+                    f" [red]✘[/red] 向量嵌入不可用: source={emb.source} reason={emb.reason}"
+                    f" ({elapsed}ms)，语义检索将降级为全文"
+                )
+        except Exception as e:
+            console.print(f" [red]✘[/red] 向量嵌入探针异常: {e}")
+
+        # 4. 内存开销核验 (通过 docker 检查)
         res = os.popen("docker stats logbook-postgres --no-stream --format '{{.MemUsage}}' 2>/dev/null").read().strip()
         if res:
             console.print(f" [green]✔[/green] 容器物理内存开销: [bold green]{res}[/bold green] (远低于 80MB 限制)")

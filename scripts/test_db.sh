@@ -37,7 +37,7 @@ case "$ACTION" in
     stable=0
     for _ in $(seq 1 120); do
       if compose exec -T postgres psql -U logbook -d logbook_test -Atqc \
-        "SELECT to_regprocedure('shared.init_project_schema(text)') IS NOT NULL" \
+        "SELECT 1" \
         >/dev/null 2>&1; then
         stable=$((stable + 1))
         if [ "$stable" -ge 5 ]; then

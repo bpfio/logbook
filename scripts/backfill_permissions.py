@@ -42,10 +42,10 @@ async def discover_participants(schema: str) -> list[str]:
             )
             agents.update(r["a"] for r in rows)
         for sql, args in (
-            ("SELECT DISTINCT author AS a FROM shared.devlogs WHERE project_id = $1", (schema,)),
-            ("SELECT DISTINCT author AS a FROM shared.researches WHERE project_id = $1", (schema,)),
-            ("SELECT DISTINCT from_agent AS a FROM shared.agent_messages WHERE project_id = $1", (schema,)),
-            ("SELECT DISTINCT to_agent AS a FROM shared.agent_messages WHERE project_id = $1", (schema,)),
+            ("SELECT DISTINCT payload->>'author' AS a FROM shared.records WHERE project_id = $1 AND dataset_code = 'sys_devlog'", (schema,)),
+            ("SELECT DISTINCT payload->>'author' AS a FROM shared.records WHERE project_id = $1 AND dataset_code = 'sys_research'", (schema,)),
+            ("SELECT DISTINCT payload->>'from_agent' AS a FROM shared.records WHERE project_id = $1 AND dataset_code = 'sys_message'", (schema,)),
+            ("SELECT DISTINCT payload->>'to_agent' AS a FROM shared.records WHERE project_id = $1 AND dataset_code = 'sys_message'", (schema,)),
         ):
             try:
                 rows = await conn.fetch(sql, *args)

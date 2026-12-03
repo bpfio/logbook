@@ -39,16 +39,21 @@ async def main() -> int:
     conn = await asyncpg.connect(DSN, timeout=10)
     try:
         rows = await conn.fetch("""
-            SELECT id, project_id, task_id, title, author,
-                       (embedding IS NOT NULL) AS has_vec,
-                       occurred_at, created_at, updated_at
-            FROM shared.devlogs
-            WHERE (project_id, COALESCE(task_id, ''), title) IN (
-                SELECT project_id, COALESCE(task_id, ''), title
-                FROM shared.devlogs
-                GROUP BY project_id, COALESCE(task_id, ''), title
+            SELECT id, project_id,
+                   payload->>'task_id' AS task_id,
+                   COALESCE(payload->>'title', '') AS title,
+                   payload->>'author' AS author,
+                   (embedding IS NOT NULL) AS has_vec,
+                   created_at, updated_at
+            FROM shared.records
+            WHERE dataset_code = 'sys_devlog'
+              AND (project_id, COALESCE(payload->>'task_id', ''), COALESCE(payload->>'title', '')) IN (
+                SELECT project_id, COALESCE(payload->>'task_id', ''), COALESCE(payload->>'title', '')
+                FROM shared.records
+                WHERE dataset_code = 'sys_devlog'
+                GROUP BY project_id, COALESCE(payload->>'task_id', ''), COALESCE(payload->>'title', '')
                 HAVING count(*) > 1)
-            ORDER BY project_id, COALESCE(task_id, ''), title, id
+            ORDER BY project_id, 2, 3, id
         """)
 
         groups: dict[tuple, list] = {}
@@ -56,8 +61,8 @@ async def main() -> int:
             groups.setdefault((r["project_id"], r["task_id"] or "", r["title"]), []).append(r)
 
         if not groups:
-            total = await conn.fetchval("SELECT count(*) FROM shared.devlogs")
-            print(f"无重复副本组 (shared.devlogs 共 {total} 行) — dry-run 通过, 退出码 0")
+            total = await conn.fetchval("SELECT count(*) FROM shared.records WHERE dataset_code = 'sys_devlog'")
+            print(f"无重复副本组 (sys_devlog 共 {total} 行) — dry-run 通过, 退出码 0")
             return 0
 
         will_delete: list[int] = []
