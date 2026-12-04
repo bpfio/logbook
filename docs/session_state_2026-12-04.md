@@ -147,3 +147,53 @@
 生产验收：`schema_migrations=23`、索引存在、`check_search_plan` → `docno_index=yes`、金标 `recall@5=0.80 / mrr@5=0.5767` 不变、doctor 无黄灯。备份 `backups/logbook_pre_0.9.1_20261204_1011.dump`（83MB，PGDMP）。
 
 回滚：`compose.yaml.bak_091` + `logbook:0.9.0` 镜像；迁移 23 只是新增索引，`DROP INDEX shared.idx_records_doc_pattern` 即可完全回退。
+
+---
+
+## 十一、会话状态总归档（0.9.1 收口）
+
+> 归档时点：2026-12-04 10:20 前后；HEAD `ce6ea7e`（与 `origin/main` 一致，工作区 clean）。
+> 生产台账检查点：`CHK-20261204-0.9.1`（id 26415）。
+
+### 1. 当前权威状态
+
+| 项 | 状态 |
+|---|---|
+| 代码 | `0.9.1`；工具 9 个；迁移 01–23 |
+| 生产 | `logbook:0.9.1` + `pgvector/pgvector:pg18`，`schema_migrations=23`，restarts=0 |
+| 检索计划 | `rls=False current_user=postgres records=23506 probe=taxbase matched=108 gin_index=yes docno_index=yes` |
+| 金标 | recall@5 = 0.80，MRR@5 = 0.5767（与基线一致） |
+| 延迟 | 中文关键词热 p95 = 21ms；文号热 = 17ms（旧 830ms）；未缓存文号首调 1.42s（含 430ms 嵌入） |
+| 门禁 | `gate.sh full` 6/6 全绿（含 docno 索引断言） |
+| 备份 | `logbook_pre_0.9.0_20261204_0947.dump`、`logbook_pre_0.9.1_20261204_1011.dump`（各 83MB） |
+| 回滚 | `compose.yaml.bak_090` / `compose.yaml.bak_091` + 0.8.8/0.9.0 镜像；迁移可逆 |
+
+### 2. 本轮完成（提交链）
+
+| commit | 内容 |
+|---|---|
+| `0d514c7` | 独立复验 0.9.0，记录门禁探针失真 |
+| `15d0ec9` | 门禁第 3 步去虚绿（同形 SQL + 2 万行自带数据 + 数据不足即失败） |
+| `3055085` | README 架构图对齐单用户 768 维；gate 重放标签去数字 |
+| `0776742` | 0.9.0 生产部署验收；探针改短词元；部署手册补 ANALYZE |
+| `ce6ea7e` | 0.9.1：文号前缀索引（830ms→17ms）+ doctor 假告警下线 + 门禁 docno 断言 |
+
+### 3. 未决事项（均已在 DEVLOG 登记，不阻塞使用）
+
+1. `F-DATA-NOVEC`：2 条记录无向量（含金标 #17 期望文档），需在生产窗口重嵌入。
+2. `F-GOLD-RECENCY`：金标 #9 差 0.007 进前五，需先扩充"时效意图"金标再评估。
+3. `F-SCHEMA-GAP`：纯新增/批量写入未走 payload schema 校验（改动会变更生产写入行为，需批准）。
+4. 安全：会话中曾明文出现 `RERANK_API_KEY`，建议轮换（精排默认关闭，不影响检索）。
+
+### 4. 恢复工作的入口
+
+- 代码：`/home/yupeng/logbook`，`git log --oneline -5` 看提交链；
+- 交接：本文件第十、十一节；`docs/AGENT_MEMORY.md` 坑位表（新增文号索引、doctor 探针两条）；
+- 部署：`docs/DEPLOY_090_RUNBOOK.md`（含 0.9.1 增量说明与 ANALYZE 步骤）；
+- 验证：`bash scripts/gate.sh full`；生产 `docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000`；
+- 运维：`ssh nas`（容器路径 `/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker`）；白名单 `ssh sysadmin@192.168.1.68 'logbook doctor|eval|status'`。
+
+### 5. 一条运维经验
+
+外部 MCP 长连接在容器重建后会 `Transport closed`，属预期；写台账改用容器内同一代码路径
+（`DataRecord` + `fact_engine.validate_payload_schema` + `db.upsert_record`），无需重启服务。
