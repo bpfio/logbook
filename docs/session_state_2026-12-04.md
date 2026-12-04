@@ -228,3 +228,20 @@
 1. 金标 #2（小微企业免征额）、#10（口语化小卖部）、#13（滞纳金）仍未进前五——0.9.1 基线同样失败，属检索质量议题，非本批回归；若要提升需补中文切词/近义改写，不在 0.9.2 范围。
 2. 463/493 条历史 `sys_task` 行缺 `payload.task_id/title`；patch 更新会被契约拦截，需先补 payload（生产历史数据，未动）。
 3. rerank 密钥仍建议轮换（本批次未读取、未回显）。
+
+### 4. 提交链与恢复入口（0.9.2 收口）
+
+| commit | 内容 |
+|---|---|
+| `05f23cf` | 0.9.2 主体：写入契约三路径校验 + 时效意图加权 + 金标 26 题 + backfill 脚本 + doctor 断言 |
+| `2eb3307` | 镜像内分发 `scripts/backfill_embeddings.py`（doctor 提示可直接执行） |
+| `bc7bc43` | 生产上线验收与会话状态归档（第十二节） |
+| `d0e7821` | 部署手册补 0.9.2 增量与向量补齐步骤 |
+
+- 生产检查点：`CHK-20261204-0.9.2`（id 26416）与 `CHK-20261204-0.9.2-FINAL`；
+- 复验命令：
+  - 门禁 `bash scripts/gate.sh full`
+  - 计划 `docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000`（脚本需 docker cp）
+  - 金标 `docker exec logbook-app python -m logbook.cli eval --project taxbase --dataset tax_regulation_article --aggregate-parent --json`
+  - 健康 `docker exec logbook-app python -m logbook.cli doctor`
+  - 补向量 `docker exec logbook-app python /app/scripts/backfill_embeddings.py --project taxbase --dataset tax_regulation`
