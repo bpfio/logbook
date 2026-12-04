@@ -26,7 +26,14 @@ async def test_record_upsert_dedup_actions():
     await _cleanup()
     rec1 = DataRecord(
         project_id=PROJ, dataset_code="sys_devlog", doc_no="DEV-99", entity_name="去重探针",
-        status="recorded", payload={"problem": "p1", "solution": "s1"}
+        status="recorded",
+        payload={
+            "title": "去重探针",
+            "problem": "p1",
+            "root_cause": "r1",
+            "solution": "s1",
+            "evidence": "e1",
+        },
     )
     r1 = await db.upsert_record(rec1)
     assert r1["id"] is not None
@@ -34,7 +41,14 @@ async def test_record_upsert_dedup_actions():
     # 重复写入同一 doc_no
     rec2 = DataRecord(
         project_id=PROJ, dataset_code="sys_devlog", doc_no="DEV-99", entity_name="去重探针",
-        status="recorded", payload={"problem": "p2-changed", "solution": "s1"}
+        status="recorded",
+        payload={
+            "title": "去重探针",
+            "problem": "p2-changed",
+            "root_cause": "r1",
+            "solution": "s1",
+            "evidence": "e1",
+        },
     )
     r2 = await db.upsert_record(rec2)
     assert r2["id"] == r1["id"]
@@ -52,19 +66,30 @@ async def test_brief_project_digest():
     """P1-1: brief_project 单次单表聚合返回 tasks_open, findings_open, waitings_open, batch_running, recent_devlogs。"""
     await _cleanup()
     await db.upsert_record(DataRecord(
-        project_id=PROJ, dataset_code="sys_task", doc_no="T-BR-1", entity_name="open任务", status="running", amount=Decimal("0")
+        project_id=PROJ, dataset_code="sys_task", doc_no="T-BR-1", entity_name="open任务", status="running", amount=Decimal("0"),
+        payload={"task_id": "T-BR-1", "title": "open任务"},
     ))
     await db.upsert_record(DataRecord(
-        project_id=PROJ, dataset_code="sys_task", doc_no="T-BR-2", entity_name="closed任务", status="closed", amount=Decimal("0")
+        project_id=PROJ, dataset_code="sys_task", doc_no="T-BR-2", entity_name="closed任务", status="closed", amount=Decimal("0"),
+        payload={"task_id": "T-BR-2", "title": "closed任务"},
     ))
     await db.upsert_record(DataRecord(
-        project_id=PROJ, dataset_code="sys_finding", doc_no="F-BR-1", entity_name="open发现", status="open", amount=Decimal("0")
+        project_id=PROJ, dataset_code="sys_finding", doc_no="F-BR-1", entity_name="open发现", status="open", amount=Decimal("0"),
+        payload={"summary": "open发现"},
     ))
     await db.upsert_record(DataRecord(
-        project_id=PROJ, dataset_code="sys_waiting", doc_no="W-BR-1", entity_name="open待办", status="open", amount=Decimal("0")
+        project_id=PROJ, dataset_code="sys_waiting", doc_no="W-BR-1", entity_name="open待办", status="open", amount=Decimal("0"),
+        payload={"description": "open待办"},
     ))
     await db.upsert_record(DataRecord(
-        project_id=PROJ, dataset_code="sys_devlog", doc_no="D-BR-1", entity_name="brief手记", status="recorded", amount=Decimal("0")
+        project_id=PROJ, dataset_code="sys_devlog", doc_no="D-BR-1", entity_name="brief手记", status="recorded", amount=Decimal("0"),
+        payload={
+            "title": "brief手记",
+            "problem": "p",
+            "root_cause": "r",
+            "solution": "s",
+            "evidence": "e",
+        },
     ))
 
     data = await db.brief_project(PROJ, devlog_limit=5)

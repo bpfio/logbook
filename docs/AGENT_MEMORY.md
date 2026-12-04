@@ -113,7 +113,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 评测 recall 被"尺子"压低 | 聚合前按 5 条截断，同父多片挤占名额，recall@5 实际是 recall@2 | 候选池与展示位分离（`evaluation.py`），聚合后再截断 |
 | MCP 长连接空闲后首调失败 | 客户端会话断开，服务端本身正常（stdout 为纯 JSON-RPC） | 改用短连接通道（`scripts/eval_remote.py`）或给 SSH 配 `ServerAliveInterval` |
 | 部署前无法测新检索 | 缺生产密钥/未部署，本地算不出查询向量 | 用生产 Top800 真实得分 + 备份库向量最小二乘反解查询向量（留出验证 err≤0.01），本地复现检索做策略对比 |
-| 数据集 Schema 形同虚设 | `validate_payload_schema` 只在 `is_patch=True` 分支调用，纯新增/批量写入不校验，`additionalProperties:false` 拦不住脏字段 | 已知缺口（DEV-2026-12-03-18），改契约时仍需手动保证 payload 与 schema 一致 |
+| 数据集 Schema 形同虚设 | 0.9.1 及以前 `validate_payload_schema` 只在 `is_patch=True` 分支调用，纯新增写入绕过校验 | 0.9.2 已修复：`db.upsert_record` 新增/全量覆盖/patch 三路径统一校验；历史不合规行（如 463 条 sys_task 缺 task_id/title）在 patch 更新时会被拦截，需先补 payload（DEV-2026-12-04-10） |
 | `min_score` 与全文分不同量纲 | 余弦阈值被套到 ts_rank 归一化分上（文号命中仅 ~0.17），默认 0.40 会把全文结果筛空；嵌入不可用时检索直接全空 | 已修（DEV-2026-12-03-23）：向量通道不可用或命中 fulltext 时豁免阈值，纯向量仍按余弦过滤 |
 | 评测失败要能归因到数据 | 只看 `rank=None` 分不清"排序差"与"文档没向量/不存在/已取消" | `logbook eval` 现输出 expect_state 与四类失败：expect_missing / expect_no_vector / expect_cancelled / miss_out_of_pool / ranked_low |
 | RLS 可见性判定挤掉全文索引 | 数据面带 `LOGBOOK_AGENT_ID` 时 `SET ROLE` 触发 RLS，策略逐行调用 `acl_project_visible`（内含 3 个子查询），规划器放弃 `idx_records_tsv` 改走全扫：16,330 行 47ms → 970ms 热 / 13s 冷。实测三种 GUC 白名单写法（`current_setting` / `= ANY(...)`）仍是 Seq Scan，只有不套 RLS 才回到 27ms | 0.8.9 冻结为二值模式：无任何项目挂组 = open，数据面不降权；有挂组 = restricted，保留原语义。挂组/摘组自动换池（`db.refresh_acl_mode`）。**不要在挂组的项目上做中文全文检索压测，先看 acl_mode** |

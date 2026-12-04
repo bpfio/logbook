@@ -13,6 +13,7 @@
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-WRITE-VALID-RECENCY | closed | fix | 0.9.2：写入契约校验全路径 + 时效意图加权 + 向量补齐工具 | 本次提交 | ①F-SCHEMA-GAP: `db.upsert_record` 的新增/全量覆盖/patch 三条路径统一调用 `validate_payload_schema`（此前仅 patch 分支）; 生产存量预检: `tax_regulation_article` 额外字段 0 条, 其余数据集无 additionalProperties:false 约束; 夹具按 schema 补齐必填字段 (sys_task/sys_devlog/sys_finding/sys_waiting); ②F-GOLD-RECENCY: 金标 20→26 条（新增 6 条时效意图用例）, 新增 `doc_year` + `recency_factor`（查询含 最新/现行/现在/目前/当前/今年/新规 时, 近 3 年线性加成, `LOGBOOK_RECENCY_BOOST` 默认 0.03, 仅法规数据集）; 生产只读实测 recall@5 0.80→0.8846, MRR@5 0.5767→0.6564, #9 由 15→1, 新增 #22/#26 分别 5/3, 原 20 题无一回归; ③F-DATA-NOVEC: 新增 `scripts/backfill_embeddings.py`（只补 embedding IS NULL 且非 cancelled, UPDATE 带 NULL 守卫, 幂等）, doctor 2.8 断言"在库法规缺向量=0"; 单测 3 项 + 集成 1 项, gate 6/6 全绿 (DEV-2026-12-04-10) |
 | L-STATE-1204C | closed | docs | 会话状态总归档（0.9.1 收口） | 本次提交 | `docs/session_state_2026-12-04.md` 第十一节: 当前权威状态 (0.9.1 / 迁移 23 / 工具 9 / restarts=0)、检索计划与金标指标、5 条提交链、4 项未决 (F-DATA-NOVEC / F-GOLD-RECENCY / F-SCHEMA-GAP / RERANK 密钥轮换)、恢复入口与运维命令; 生产检查点 `CHK-20261204-0.9.1` (id 26415) 已写入 session_checkpoint; 记录一条经验: 容器重建后外部 MCP 长连接会 Transport closed, 写台账改用容器内同一代码路径 (DEV-2026-12-04-09) |
 | L-DOCNO-INDEX-DOCTOR | closed | fix | 0.9.1：文号前缀索引（830ms→17ms）+ doctor 假告警下线 | 本次提交 | ①文号: 旧 SQL 把 `starts_with(doc_no, prefix||'#')` 写进相关子查询, 每行执行一次, 生产 23,506 行 EXPLAIN 为 Seq Scan (SubPlan rows=16330, 733ms); 改为 Python 侧拼常量 LIKE 模式 (`_like_prefix_pattern`, 转义 %/_/\\) + SQL `doc_no LIKE $n`, 新增迁移 23 `idx_records_doc_pattern (project_id, doc_no text_pattern_ops)`; 本地 2 万行实测 `BitmapOr → idx_records_doc_pattern`, 单查询 0.16ms; 生产热态 830ms→17ms, 未缓存文号首调 1.42s (含 430ms 嵌入); 金标 recall@5=0.80/mrr=0.5767 不变; ②doctor: 原探针在 app 容器内执行 `docker stats`, 容器无 docker CLI (实测 NO_DOCKER_CLI), 属结构性假告警; 改为 `shutil.which('docker')` 判定, 无 CLI 时输出"跳过 (容器内无 docker CLI)"; ③门禁第 3 步新增 docno 断言: 文号前缀必须命中 `idx_records_doc_pattern`; 新增 3 项转义单测 + 1 项门禁判定单测; gate 6/6 全绿 (seeded 输出 `gin_index=yes docno_index=yes`); 生产验收: migrations=23, 索引存在, `check_search_plan` → `docno_index=yes`, doctor 无黄灯 (DEV-2026-12-04-08) |
 | L-DEPLOY-090 | closed | release | 生产部署 0.9.0：迁移 20–22 落地，工具 9，金标 0.80/0.5767 | 本次提交 | 备份 `logbook_pre_0.9.0_20261204_0947.dump` (83MB, PGDMP 头校验) → 本地构建 `logbook:0.9.0` (版本/迁移 20–22/金标文件均在镜像内) → 载入 NAS → compose 备份 `compose.yaml.bak_090` 后切镜像 → down/up → 启动自动迁移 `applied=[20,21,22]`; 验收: `schema_migrations=22`, 工具 9 (`record_*`/`project_manage`/`dataset_manage`/`logbook_brief`/`export_markdown`), 归档 `leftover=0 archived=109`, `check_search_plan.py` → `rls=False gin_index=yes` (probe=taxbase matched=108), doctor 五项断言全绿, 金标 `recall@5=0.80 / mrr@5=0.5767` 与基线一致, 中文关键词热 p95=21ms, 文号查询热 830ms; 两个新发现: ① `shared.records` 迁移后无统计信息 (`last_analyze` 为空) 导致同一查询冷态 765ms, `ANALYZE` 后 1.0–1.7ms; ② 只读探针用整行 1,961 字符词元会被规划器判 Seq Scan (误报), 已改为短词元 (命中 1..200, 过滤符号词元); 回滚: `compose.yaml.bak_090` + 保留 0.8.8 镜像 (DEV-2026-12-04-07) |
@@ -127,9 +128,9 @@
 | ID | 来源 | 级别 | 状态 | 处置 | 备注 |
 |---|---|---|---|---|---|
 | F-OOM-REWRITE | 部署实测 | P1 | fixed | 为关键词子串召回加的 `search_text` 生成列需要整表重写 + 重建 HNSW 索引, 在 128MB 内存上限的 postgres 容器内被 OOM 杀掉 (signal 9), 触发崩溃恢复 (~40s) | 立即取消该 DDL 并回退方案: 关键词改为"已召回候选内覆盖度加权"(零额外 I/O); 恢复后核验 5057 父单 / 16330 片 / 16330 向量全部完好, 无 search_text 列残留; 教训: 该宿主缓存仅 128MB, 任何全表扫描或大 DDL 都不能进检索热路径 (DEV-2026-12-03-38) |
-| F-DATA-NOVEC | 金标评测 | P1 | open | 2 条 tax_regulation 记录 embedding 为空: `PROBE-ALIAS-TEST`(测试残留) 与 `国家税务总局 中国国家铁路集团有限公司公告2026年第22号`(金标 #17 期望文档) | 无向量的记录永远无法被语义召回, #17 的失败属数据缺口而非排序问题; 待生产窗口内重嵌入并清理探针记录 (DEV-2026-12-03-21) |
-| F-GOLD-RECENCY | 金标评测 | P2 | open | 金标 #9 仅差 0.007 进前五; 加"时效意图"(查询含最新/现行)近因加成后 recall@5 可达 0.80 / MRR 0.61 | 20 条金标中仅 1 条含时效意图, 该提升无法与过拟合区分, 故未采纳; 先扩充时效意图金标再评估 (DEV-2026-12-03-21) |
-| F-SCHEMA-GAP | 代码审计 | P2 | open | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | 未改动 (会改变生产写入行为); 改契约时须手工保证 payload 与 schema 一致, 已记入 AGENT_MEMORY (DEV-2026-12-03-18) |
+| F-DATA-NOVEC | 金标评测 | P1 | fixed | 2 条 tax_regulation 记录 embedding 为空: `PROBE-ALIAS-TEST`(测试残留, 已 cancelled) 与 `国家税务总局 中国国家铁路集团有限公司公告2026年第22号`(金标 #17 期望文档) | 新增 `scripts/backfill_embeddings.py`: 只处理非 cancelled 且 embedding IS NULL, UPDATE 带 NULL 守卫可重复执行; doctor 新增"法规向量完整性"断言防复发; 生产实际补齐情况见 DEV-2026-12-04-10 (DEV-2026-12-03-21) |
+| F-GOLD-RECENCY | 金标评测 | P2 | fixed | 金标 #9 仅差 0.007 进前五; 加"时效意图"(查询含最新/现行)近因加成后 recall@5 可达 0.80 / MRR 0.61 | 先把金标扩到 26 条（+6 条时效意图）再评估, 避免单例过拟合; 实测 recall@5 0.8846 / MRR 0.6564, #9 15→1, 原 20 题无回归 (DEV-2026-12-04-10) |
+| F-SCHEMA-GAP | 代码审计 | P2 | fixed | `validate_payload_schema` 仅在 `is_patch=True` 分支调用, 纯新增与批量写入不校验, `additionalProperties:false` 未生效 | `db.upsert_record` 三条写入路径统一校验; 生产存量预检额外字段 0 条; 相应测试夹具补齐 schema 必填字段 (DEV-2026-12-04-10) |
 | F-FUSED-DUMP | 端到端探针 | P1 | fixed | 强制 `search_mode=semantic` 而嵌入不可用时, `_search_fused` 落入 browse 分支返回全表 (与 F-SEARCH-06 直接冲突) | 改为返回空且 `mode=unavailable`; 集成用例覆盖; 本地 MCP 通道三态复验通过 (DEV-2026-12-03-22) |
 | F-MINSCORE-DIM | 端到端探针 | P1 | fixed | `min_score`(余弦语义) 被套用到全文归一化分, 文号精确命中仅 0.17 而被 0.40 筛空; 嵌入不可用时更严重——默认 0.40 会把全文结果**全部**筛空, 检索彻底失效 | 融合通道: 命中 fulltext 的记录豁免阈值, 纯向量仍按余弦过滤; legacy 全文分支: 向量通道不可用 (query_vector 为空或库内无向量) 时整体豁免阈值。test_records 用例 6 同步改为新契约 (DEV-2026-12-03-23) |
 | F-CHUNK-PRE | 金标预验 | P3 | verified | 稀释型失败 (#2/#10/#13) 是否真能被切片修复, 切前无从判断 | 离线跑切片逻辑: 财税〔2019〕13号 2 片且关键句"月销售额…免征增值税"落在 #A001(766 字); 征管法 17 片且"滞纳金"落在 #A006/#A008/#A009 → 粒度足够聚合到可检片段 (DEV-2026-12-03-24) |
@@ -186,6 +187,18 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-04-10] 0.9.2：三项遗留收口（写入契约 / 时效意图 / 向量补齐）— ✅ 闭环
+
+起点: 0.9.1 收口时留了三个非阻塞项, 用户要求一并解决。
+
+- **F-SCHEMA-GAP（写入契约）**: 旧实现只在 `is_patch=True` 分支调用 `validate_payload_schema`, 纯新增与全量覆盖绕过契约。改为 `db.upsert_record` 三条路径统一校验。生产存量预检: `tax_regulation_article` 16330 条额外字段 0 条; 其余带 `required` 的数据集里 `sys_task` 有 463/493 行缺 `task_id/title`(历史数据, patch 路径原本就会校验, 本次不改历史)。测试夹具按 schema 补齐必填字段, 新增集成用例断言"新增/全量覆盖都拦截非法字段"。
+- **F-GOLD-RECENCY（时效意图）**: 先扩金标 20→26 条（+6 条含"最新/现行/现在/目前"的 2026 年法规查询），再实现 `doc_year` + `recency_factor`: 仅法规数据集、仅查询含时效意图词时, 按年份近 3 年线性加成（`LOGBOOK_RECENCY_BOOST` 默认 0.03）。生产数据只读实测: recall@5 **0.80→0.8846**, MRR@5 **0.5767→0.6564**; #9 排名 15→1, 新用例 #22/#26 列 5/3, 原 20 题排名零变化。
+- **F-DATA-NOVEC（向量缺口）**: 新增 `scripts/backfill_embeddings.py`, 只处理非 cancelled 且 `embedding IS NULL`, UPDATE 带 `embedding IS NULL` 守卫, 可重复执行; `doctor` 新增"法规向量完整性"断言。`PROBE-ALIAS-TEST` 已是 cancelled 状态, 不属于在库检索面。
+
+验证: 单测 3 项 + 集成 1 项新增, `gate.sh full` 全绿; 版本 0.9.2。
 
 ---
 

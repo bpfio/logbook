@@ -201,6 +201,20 @@ def doctor():
                     console.print(
                         f" [yellow]![/yellow] 全文索引基线跳过 (records={rec_rows} < 5000)"
                     )
+
+                # 2.8 法规向量完整性: 在库 (非 cancelled) 法规不得缺向量 (F-DATA-NOVEC)
+                novec = await conn.fetchval(
+                    "SELECT count(*) FROM shared.records "
+                    "WHERE dataset_code IN ('tax_regulation','tax_regulation_article') "
+                    "AND status <> 'cancelled' AND embedding IS NULL;"
+                )
+                if novec:
+                    console.print(
+                        f" [red]✘[/red] 法规向量完整性: {novec} 条在库法规缺向量"
+                        " (执行 scripts/backfill_embeddings.py 补齐)"
+                    )
+                else:
+                    console.print(" [green]✔[/green] 法规向量完整性: 无缺失")
         except Exception as e:
             console.print(f" [red]✘[/red] PostgreSQL 连接失败: {e}")
 

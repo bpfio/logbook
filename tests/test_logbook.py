@@ -66,7 +66,14 @@ async def test_database_crud_and_duration():
         doc_no="TEST-01",
         entity_name="性能调优主任务",
         status="running",
-        payload={"task_type": "fix", "priority": "P1", "assignee": "agy-planner", "tags": ["perf", "kernel"]}
+        payload={
+            "task_id": "TEST-01",
+            "title": "性能调优主任务",
+            "task_type": "fix",
+            "priority": "P1",
+            "assignee": "agy-planner",
+            "tags": ["perf", "kernel"],
+        }
     )
     saved = await db.upsert_record(rec)
     assert saved["doc_no"] == "TEST-01"
@@ -78,7 +85,13 @@ async def test_database_crud_and_duration():
         parent_id=saved["id"],
         entity_name="子任务：内存配额调整",
         status="planned",
-        payload={"task_type": "ops", "priority": "P2", "assignee": "agy-coder"}
+        payload={
+            "task_id": "TEST-01.1",
+            "title": "子任务：内存配额调整",
+            "task_type": "ops",
+            "priority": "P2",
+            "assignee": "agy-coder",
+        }
     )
     saved_sub = await db.upsert_record(sub_rec)
     assert saved_sub["parent_id"] == saved["id"]
@@ -105,6 +118,7 @@ async def test_devlog_record_and_search(monkeypatch):
         doc_no="DEV-01",
         entity_name="xdp reconcile EBUSY 机理修复",
         payload={
+            "title": "xdp reconcile EBUSY 机理修复",
             "task_id": "TEST-01",
             "problem": "重启网卡报 EBUSY 设备忙",
             "root_cause": "bpf_link 残留导致互斥",

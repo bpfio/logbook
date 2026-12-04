@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-04
+
+### Added
+- `scripts/backfill_embeddings.py`: 补齐缺失语义向量, 只处理非 cancelled 且 `embedding IS NULL`, UPDATE 带 NULL 守卫, 可重复执行 (F-DATA-NOVEC)。
+- `doctor` 新增"法规向量完整性"断言: 在库法规缺向量直接红灯 (F-DATA-NOVEC)。
+- 金标扩至 26 条: 新增 6 条"最新/现行/现在/目前"时效意图用例, 用于评估近因加权而非单例调参 (F-GOLD-RECENCY)。
+
+### Changed
+- 时效意图加权: 查询含时效词且数据集为法规类时, 按法规年份近 3 年线性加成 (`LOGBOOK_RECENCY_BOOST`, 默认 0.03)。生产只读实测 recall@5 0.80→0.8846, MRR@5 0.5767→0.6564, 原 20 题排名零回归。
+- `db.upsert_record` 新增/全量覆盖/patch 三条写入路径统一执行 `validate_payload_schema` (F-SCHEMA-GAP)。
+
 ## [0.5.0] - 2026-10-14 (未部署)
 
 ### Added

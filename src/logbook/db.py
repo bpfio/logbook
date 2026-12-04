@@ -105,6 +105,43 @@ VALIDITY_PENALTY = float(os.getenv("LOGBOOK_VALIDITY_PENALTY", "0.85"))
 # 权威性先验: effect_level='other' 多为政策指引/公报汇编 (派生解读), 正式发文优先
 AUTHORITY_PENALTY = float(os.getenv("LOGBOOK_AUTHORITY_PENALTY", "0.95"))
 
+# 时效意图: 查询显式要"最新/现行"时, 给近年法规小幅加权 (仅法规数据集)
+RECENCY_INTENT_RE = re.compile(r"最新|最新版|现行|现在|目前|当前|今年|新规")
+RECENCY_BOOST = float(os.getenv("LOGBOOK_RECENCY_BOOST", "0.03"))
+RECENCY_WINDOW_YEARS = 3
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}")
+
+
+def doc_year(entry: dict[str, Any]) -> int | None:
+    """从 payload / 文号 / 标题中提取法规年份, 用于时效意图加权。"""
+    payload = entry.get("payload") if isinstance(entry, dict) else None
+    if not isinstance(payload, dict):
+        payload = {}
+    for raw in (
+        payload.get("formulated_year"),
+        payload.get("parent_doc_no"),
+        entry.get("doc_no") if isinstance(entry, dict) else None,
+        payload.get("title"),
+        payload.get("law_title"),
+    ):
+        if raw is None or isinstance(raw, (dict, list)):
+            continue
+        m = _YEAR_RE.search(str(raw))
+        if m:
+            return int(m.group(0))
+    return None
+
+
+def recency_factor(year: int | None, query_text: str | None, current_year: int | None = None) -> float:
+    """时效意图加权系数: 仅当查询含"最新/现行"等词时, 近 3 年线性加成。"""
+    if not year or not query_text or not RECENCY_INTENT_RE.search(query_text):
+        return 1.0
+    current = current_year or date.today().year
+    age = max(0, current - year)
+    if age >= RECENCY_WINDOW_YEARS:
+        return 1.0
+    return 1.0 + RECENCY_BOOST * (1.0 - age / RECENCY_WINDOW_YEARS)
+
 # 批量写入单语句超时: 大 payload/慢磁盘上单条 INSERT 可能远超默认命令超时
 BULK_STATEMENT_TIMEOUT = float(os.getenv("LOGBOOK_BULK_TIMEOUT", "180"))
 
@@ -748,14 +785,15 @@ class Database:
                     elif not isinstance(old_p, dict):
                         old_p = {}
                     final_payload = {**old_p, **(record.payload or {})}
-                    from logbook.engine import fact_engine
-                    await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
                 else:
                     final_status = record.status
                     final_amount = record.amount
                     final_currency = record.currency
                     final_ev_date = ev_date
                     final_payload = record.payload or {}
+                # F-SCHEMA-GAP: patch / 全量覆盖 / 新增三条写入路径统一执行契约校验
+                from logbook.engine import fact_engine
+                await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
 
                 update_sql = """
                     UPDATE shared.records
@@ -812,9 +850,9 @@ class Database:
             final_parent_id = record.parent_id
             final_payload = record.payload or {}
 
-            if is_patch:
-                from logbook.engine import fact_engine
-                await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
+            # F-SCHEMA-GAP: 新增 (含无既有单可合并的 patch) 同样执行契约校验
+            from logbook.engine import fact_engine
+            await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
 
             insert_sql = """
                 INSERT INTO shared.records (
@@ -1665,6 +1703,9 @@ class Database:
         for entry in fused.values():
             payload = entry.get("payload") or {}
             factor = self._validity_factor(payload) if validity_aware else 1.0
+            if validity_aware:
+                # 时效意图 (最新/现行): 近 3 年法规小幅加成, 不改动无时效意图的查询
+                factor *= recency_factor(doc_year(entry), query_text)
             best = max(entry["_scores"].values()) if entry["_scores"] else 0.0
             score = round(best * factor, 4)
             entry["score"] = score
