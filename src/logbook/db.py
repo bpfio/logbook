@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import json
+import math
 import re
 from datetime import datetime, date
 from decimal import Decimal
@@ -48,6 +49,31 @@ HYBRID_TRGM_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_TRGM_WEIGHT", "1.0"))
 # pg_trgm 无法为少于 3 字符的 LIKE 模式抽取三元组, 2 字词进该通道会退化成全表扫描
 TRGM_MIN_TOKEN_LEN = 3
 TRGM_MAX_TOKENS = 4
+
+# 法规简称归一: 用户嘴里是"税收征管法", 库里标题是"中华人民共和国税收征收管理法",
+# 两者字符串不共享前缀, 全文/trgm 通道都命中不了, 只能靠向量排到第 9~10 名。
+# 这里把简称还原成全称, 再走标题通道 (doc_no / parent_doc_no 子串匹配) 精确召回。
+LAW_NAME_ALIASES = {
+    "税收征管法": "税收征收管理法",
+    "征管法": "税收征收管理法",
+    "个税法": "个人所得税法",
+    "企税法": "企业所得税法",
+    "增值税条例": "增值税暂行条例",
+    "发票管理办法": "发票管理办法",
+}
+HYBRID_TITLE_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_TITLE_WEIGHT", "2.5"))
+
+
+def law_name_variants(text: str) -> list[str]:
+    """从查询里抽出具名法规 (简称已归一到全称), 供标题通道精确召回。"""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    variants: list[str] = []
+    for alias, full in LAW_NAME_ALIASES.items():
+        if alias in raw and full not in variants:
+            variants.append(full)
+    return variants
 
 # 结构化文号特征: 年份方括号、第 N 号、〔…〕 包裹
 DOCNO_IDENTIFIER_RE = re.compile(r"[〔\[【（(]\s*(?:19|20)\d{2}\s*[〕\]】）)]|第\s*\d+\s*号")
@@ -1570,6 +1596,7 @@ class Database:
         wants_vector = "vector" in channels and bool(query_vector)
         # 文号精确通道: 与 search_mode 无关, 只要查询形如文号就在同一份候选池里参与融合
         docno_variants = doc_number_variants(query_text) if (query_text and looks_like_doc_number(query_text)) else []
+        title_variants = law_name_variants(query_text) if wants_text else []
         trgm_terms = trgm_tokens(query_text) if wants_text else []
         if not wants_text and not wants_vector and not docno_variants:
             # 请求了检索但所需通道不可用 (例如强制 semantic 而嵌入降级):
@@ -1605,6 +1632,7 @@ class Database:
                 "fulltext": HYBRID_FULLTEXT_WEIGHT,
                 "exact": HYBRID_EXACT_WEIGHT,
                 "trgm": HYBRID_TRGM_WEIGHT,
+                "title": HYBRID_TITLE_WEIGHT,
             }.get(channel, HYBRID_FULLTEXT_WEIGHT)
             entry["rrf"] += weight / (HYBRID_RRF_K + rank)
 
@@ -1659,6 +1687,42 @@ class Database:
                     used_channels.append("exact")
                 for rank, row in enumerate(rows, start=1):
                     merge(row, "exact", rank, 1.0)
+
+            # 法规标题通道: 简称归一后按"标题/父单号包含全称"召回。
+            # 与全文通道的本质区别: 正文里引用《税收征管法》的公告也会出现这些字,
+            # 但只有法律本身 (doc_no / parent_doc_no) 带这个标题, 所以能一刀切开。
+            if title_variants:
+                params = list(base_params)
+                conditions = list(base_conditions)
+                # 前缀模式 (而非 %…%) 才能用上 idx_records_doc_pattern 的 text_pattern_ops:
+                # 片段号形如"中华人民共和国税收征收管理法#A001", 父单 doc_no 就是标题本身,
+                # 两种写法都以标题开头。实测 %name% 全表读 payload 520ms, 前缀匹配回到毫秒级。
+                patterns: list[str] = []
+                for name in title_variants:
+                    for candidate in (name, f"中华人民共和国{name}"):
+                        pattern = _like_prefix_pattern(candidate)
+                        if pattern not in patterns:
+                            patterns.append(pattern)
+                params.append(patterns)
+                like_idx = len(params)
+                params.append(pool)
+                lim_idx = len(params)
+                sql = f"""
+                    SELECT id, project_id, dataset_code, parent_id, batch_id,
+                           doc_no, entity_name, amount, currency, event_date,
+                           status, payload, created_at, updated_at,
+                           1.0::float8 AS score
+                    FROM shared.records
+                    WHERE {' AND '.join(conditions)}
+                      AND doc_no LIKE ANY(${like_idx}::text[])
+                    ORDER BY length(doc_no) ASC, id ASC
+                    LIMIT ${lim_idx};
+                """
+                rows = await conn.fetch(sql, *params)
+                if rows:
+                    used_channels.append("title")
+                for rank, row in enumerate(rows, start=1):
+                    merge(row, "title", rank, 1.0)
 
             if wants_vector:
                 probe_sql = (
@@ -1795,7 +1859,8 @@ class Database:
             # min_score 契约是"余弦相似度", 只约束"纯向量命中";
             # 命中全文/文号精确通道的记录不受该阈值约束——各通道分数量纲不同,
             # 套用 0.40 会把"文号精确命中"直接筛成 0 条。
-            if min_score is not None and not ({"fulltext", "exact", "trgm"} & set(entry["channels"])):
+            non_vector_channels = {"fulltext", "exact", "trgm", "title"}
+            if min_score is not None and not (non_vector_channels & set(entry["channels"])):
                 vec_score = entry.get("vector_score")
                 if vec_score is not None and vec_score < min_score:
                     continue
@@ -1824,6 +1889,8 @@ class Database:
             mode = "docno_exact"
         elif channels_used == ["trgm"]:
             mode = "trgm_keyword"
+        elif channels_used == ["title"]:
+            mode = "law_title"
         else:
             mode = "hybrid_rrf"
         return (page, mode) if return_mode else page

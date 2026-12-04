@@ -14,6 +14,7 @@ from logbook.db import (
     db,
     doc_number_variants,
     keyword_tokens,
+    law_name_variants,
     looks_like_doc_number,
     trgm_tokens,
 )
@@ -73,6 +74,15 @@ def test_trgm_tokens_prefers_long_tokens_and_caps_count():
     assert len(tokens) == 4
     assert tokens[0] == "甲乙丙丁"
     assert all(len(t) >= 3 for t in tokens)
+
+
+def test_law_name_variants_normalizes_short_names():
+    assert law_name_variants("税收征管法对滞纳金怎么规定") == ["税收征收管理法"]
+    assert law_name_variants("征管法滞纳金") == ["税收征收管理法"]
+    assert law_name_variants("个税法里子女教育怎么扣") == ["个人所得税法"]
+    # 非具名法规查询不应触发标题通道 (零额外 SQL)
+    assert law_name_variants("小微企业所得税优惠政策") == []
+    assert law_name_variants("") == []
 
 
 @pytest.mark.integration
@@ -223,3 +233,71 @@ async def test_multi_keyword_query_boosts_keyword_coverage():
     by_doc = {r["doc_no"]: r for r in rows}
     assert by_doc[f"KW-{tag}-02"]["keyword_coverage"] > by_doc[f"KW-{tag}-01"]["keyword_coverage"]
     assert mode in ("semantic_vector", "hybrid_rrf")
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_law_short_name_query_ranks_law_itself_first():
+    """简称查询 ("税收征管法") 必须命中法律本身, 而不是引用该法的公告。
+
+    真实缺陷: 正文引用《税收征管法》的公告与法律本体在字符层面无法区分
+    (都含"滞纳金""税收征管法"), 向量通道把法律排到第 9~10 名。
+    """
+    await db.connect()
+    spool = await db._acquire_system()
+    tag = uuid.uuid4().hex[:4]
+    law = f"中华人民共和国税收征收管理法"
+    async with spool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM shared.records WHERE project_id=$1 AND dataset_code=$2 AND doc_no LIKE $3",
+            PROJECT,
+            DATASET,
+            f"{law}%",
+        )
+        await conn.execute(
+            "DELETE FROM shared.records WHERE project_id=$1 AND dataset_code=$2 AND doc_no LIKE $3",
+            PROJECT,
+            DATASET,
+            f"引用公告-{tag}-%",
+        )
+    records = [
+        DataRecord(
+            project_id=PROJECT,
+            dataset_code=DATASET,
+            doc_no=f"{law}#A001",
+            entity_name="全国人民代表大会常务委员会",
+            payload={
+                "text": "第三十二条 纳税人未按照规定期限缴纳税款的, 按日加收滞纳金。",
+                "parent_doc_no": law,
+                "law_title": law,
+            },
+            embedding=_unit(3),
+        )
+    ]
+    for i in range(6):
+        records.append(
+            DataRecord(
+                project_id=PROJECT,
+                dataset_code=DATASET,
+                doc_no=f"引用公告-{tag}-{i:02d}#A001",
+                entity_name="国家税务总局",
+                payload={
+                    "text": "依据《税收征管法》的规定, 滞纳金按日加收万分之五。",
+                    "parent_doc_no": f"引用公告-{tag}-{i:02d}",
+                },
+                embedding=_unit(4),
+            )
+        )
+    await db.bulk_upsert_records(records)
+
+    rows, mode = await db.search_records(
+        project_id=PROJECT,
+        dataset_code=DATASET,
+        query_vector=_unit(4),  # 向量完全指向"引用公告", 只有标题通道能纠正
+        query_text="税收征管法对滞纳金怎么规定",
+        limit=5,
+        return_mode=True,
+    )
+    assert rows[0]["doc_no"] == f"{law}#A001", f"法律本体必须排首位, 实际: {[r['doc_no'] for r in rows]}"
+    assert "title" in rows[0]["channels"]
+    assert mode == "hybrid_rrf"

@@ -123,6 +123,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 中文多关键词检索全表扫描 | `to_tsvector('simple', …)` 不切中文，整句是一个 lexeme，空格分隔关键词对 tsquery 基本零命中；补字面匹配只能 `payload ILIKE`，481MB 表 / 128MB 缓存实测 3 词 5.8 秒 | 0.9.3 已修（DEV-2026-12-04-13）：迁移 24 建表达式 GIN `idx_records_text_trgm`（`text`+`body` 两个 payload 键，95MB），`db.trgm_tokens()` 只收 >=3 字符关键词，`_search_fused` 新增 `trgm` 通道并入 RRF。实测 3 词 5.8s → 索引执行 234ms / 服务端检索 160ms。**pg_trgm 对 <3 字符的 LIKE 模式抽不出三元组，2 字词送进去反而退回全扫，必须过滤** |
 | trgm 索引探针假红灯 | 连接 `search_path="$user", public`，`to_regclass('idx_records_text_trgm')` 返回 NULL | 用 schema 限定名 `shared.idx_records_text_trgm`；同理 `pg_relation_size()` 也要带 schema |
 | postgres 内存上限 | 0.9.2 及以前 128M，trigram(95MB)+HNSW(85MB) 会互相挤掉缓存 | 0.9.3 起 256M（`compose.yaml` 与生产同步）；实测稳态 84MiB/256MiB |
+| 中文整句/简称检索 | 用户说"税收征管法"，库里是"中华人民共和国税收征收管理法"，两者不共享前缀；正文引用该法的公告反而字面全中，字符重叠无法区分"法律本体"与"引用文件" | 0.9.4 已修（DEV-2026-12-04-16）：`db.law_name_variants()` 归一简称 → `title` 通道按 `doc_no` **前缀** 命中（复用 text_pattern_ops 索引，权重 2.5）。**字符 n-gram 覆盖度方案实测 recall 0.8846→0.7308，已否决删除，别再试**；`%名称%` 全表写法 520ms，必须用前缀 |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 
