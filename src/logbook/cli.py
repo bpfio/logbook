@@ -215,6 +215,40 @@ def doctor():
                     )
                 else:
                     console.print(" [green]✔[/green] 法规向量完整性: 无缺失")
+
+                # 2.9 中文关键词索引: pg_trgm 表达式 GIN 必须存在且能被 ILIKE 命中
+                #     (simple 分词不切中文, 多关键词查询只剩这条通道可用)
+                trgm_exists = await conn.fetchval(
+                    "SELECT to_regclass('shared.idx_records_text_trgm') IS NOT NULL;"
+                )
+                if not trgm_exists:
+                    console.print(
+                        " [red]✘[/red] 中文关键词索引缺失: idx_records_text_trgm 不存在"
+                        " (执行 logbook migrate up)"
+                    )
+                elif rec_rows >= 5000:
+                    trgm_plan = "\n".join(
+                        r[0]
+                        for r in await conn.fetch(
+                            "EXPLAIN (COSTS OFF) SELECT id FROM shared.records "
+                            "WHERE (coalesce(payload->>'text', '') || ' ' || "
+                            "coalesce(payload->>'body', '')) ILIKE $1 LIMIT 20;",
+                            "%计税依据%",
+                        )
+                    )
+                    if "idx_records_text_trgm" in trgm_plan:
+                        console.print(
+                            " [green]✔[/green] 中文关键词索引: idx_records_text_trgm 命中"
+                        )
+                    else:
+                        console.print(
+                            " [yellow]![/yellow] 中文关键词索引未命中: 规划器走了其他路径"
+                            " (数据量小或统计信息过期时会如此)"
+                        )
+                else:
+                    console.print(
+                        f" [yellow]![/yellow] 中文关键词索引基线跳过 (records={rec_rows} < 5000)"
+                    )
         except Exception as e:
             console.print(f" [red]✘[/red] PostgreSQL 连接失败: {e}")
 

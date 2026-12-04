@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """检索计划基线检查 (0.9.0 单用户模式)。
 
-断言五件事:
+断言六件事:
 1. shared.records 的行级安全已关闭 (单用户前提);
 2. 数据面不降权 (current_user 是登录属主, 不是 lb_u_*);
 3. 数据量足够 (>= min_rows)——不足直接失败, 不允许用 SKIP 伪装通过;
 4. 与 db.search_records 全文通道同形的查询必须命中 idx_records_tsv 且确有命中;
-5. 文号前缀查询 (doc_no LIKE '父单号#%') 必须命中 idx_records_doc_pattern。
+5. 文号前缀查询 (doc_no LIKE '父单号#%') 必须命中 idx_records_doc_pattern;
+6. 中文多关键词查询 (pg_trgm 表达式 ILIKE) 必须命中 idx_records_text_trgm——
+   simple 分词不切中文, 这条索引是多关键词检索唯一的字面通道。
 
 历史坑位 (DEV-2026-12-04-04): 旧探针用 `doc_no` 当查询词, simple 分词把
 PLANPROBE-1 拆成 'planprobe' & '-1', 规划器改走 Seq Scan; 同时空库直接 SKIP,
@@ -95,6 +97,30 @@ ORDER BY id LIMIT 1
 """
 DOCNO_SEED_PREFIX = "PLANDOC#"
 
+# 中文多关键词: 与 db._search_fused 的 trgm 通道同形 (同一表达式, 同一 AND 形态)。
+# 表达式必须与 sql/24_trgm_keyword_index.sql 逐字一致, 否则规划器认不出索引。
+TRGM_PLAN_SQL = """
+EXPLAIN (ANALYZE, COSTS OFF)
+SELECT id FROM shared.records
+WHERE project_id = $1
+  AND status <> 'cancelled'
+  AND (coalesce(payload->>'text', '') || ' ' || coalesce(payload->>'body', '')) ILIKE $2
+  AND (coalesce(payload->>'text', '') || ' ' || coalesce(payload->>'body', '')) ILIKE $3
+ORDER BY event_date DESC, id DESC
+LIMIT 50
+"""
+
+# 只读模式的 trgm 探针来源: 取正文足够长的真实记录, 从中切两个中文词当探针
+TRGM_TARGET_SQL = """
+SELECT project_id, payload->>'text' AS body, payload->>'body' AS body2
+FROM shared.records
+WHERE status <> 'cancelled'
+  AND length(coalesce(payload->>'text', '') || coalesce(payload->>'body', '')) >= 60
+ORDER BY id
+LIMIT 20
+"""
+TRGM_SEED_TERMS = ("计税依据", "成交价格")
+
 MAX_PROBE_MATCH = 200  # 探针词元命中行数上限: 太多会让规划器认为索引不划算
 MAX_PROBE_CANDIDATES = 20
 
@@ -103,6 +129,7 @@ def evaluate(
     *,
     plan: str,
     docno_plan: str,
+    trgm_plan: str = "",
     total_rows: int,
     min_rows: int,
     rls_on: bool,
@@ -129,6 +156,11 @@ def evaluate(
         failures.append(f"数据量 {total_rows} >= {min_rows} 但未命中 idx_records_tsv")
     if "idx_records_doc_pattern" not in docno_plan:
         failures.append("文号前缀查询未命中 idx_records_doc_pattern (前缀会退化为全表扫描)")
+    if "idx_records_text_trgm" not in trgm_plan:
+        failures.append(
+            "中文多关键词查询未命中 idx_records_text_trgm"
+            " (simple 分词不切中文, 退回全表子串扫描在生产实测 5.8s)"
+        )
     return failures
 
 
@@ -186,6 +218,34 @@ async def _cleanup(conn: Any) -> None:
 
 def _is_cjk(text: str) -> bool:
     return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _cjk_windows(text: str, size: int = 4, limit: int = 2) -> list[str]:
+    """从正文里切若干"纯中文定长片段", 保证探针词一定存在于库内。"""
+    windows: list[str] = []
+    for start in range(max(0, len(text) - size + 1)):
+        window = text[start : start + size]
+        if len(window) < size:
+            break
+        if not all("\u4e00" <= ch <= "\u9fff" for ch in window):
+            continue
+        if window in windows:
+            continue
+        windows.append(window)
+        if len(windows) >= limit:
+            break
+    return windows
+
+
+async def _trgm_target(conn: Any) -> tuple[str, tuple[str, str]] | None:
+    """只读模式的 trgm 探针: 从真实正文切两个中文词, 命中数必然 >= 1。"""
+    rows = await conn.fetch(TRGM_TARGET_SQL)
+    for row in rows:
+        body = (row["body"] or "") + (row["body2"] or "")
+        windows = _cjk_windows(body)
+        if len(windows) == 2:
+            return row["project_id"], (windows[0], windows[1])
+    return None
 
 
 async def _readonly_target(conn: Any) -> tuple[str, str, str, int] | None:
@@ -289,6 +349,23 @@ async def _run(min_rows: int, seed: bool) -> int:
                     row[0]
                     for row in await conn.fetch(DOCNO_PLAN_SQL, docno_target[0], docno_target[1])
                 )
+            trgm_plan = ""
+            trgm_project = PROBE_PROJECT if seeded else ""
+            trgm_terms: tuple[str, str] | None = TRGM_SEED_TERMS if seeded else None
+            if not seeded:
+                trgm_probe = await _trgm_target(conn)
+                if trgm_probe:
+                    trgm_project, trgm_terms = trgm_probe
+            if trgm_terms:
+                trgm_plan = "\n".join(
+                    row[0]
+                    for row in await conn.fetch(
+                        TRGM_PLAN_SQL,
+                        trgm_project,
+                        f"%{trgm_terms[0]}%",
+                        f"%{trgm_terms[1]}%",
+                    )
+                )
     finally:
         if seeded:
             try:
@@ -300,17 +377,20 @@ async def _run(min_rows: int, seed: bool) -> int:
 
     uses_gin = "idx_records_tsv" in plan
     uses_docno_index = "idx_records_doc_pattern" in docno_plan
+    uses_trgm = "idx_records_text_trgm" in trgm_plan
     print(
         f"rls={rls_on} current_user={current_user} records={total_rows} "
         f"seeded={seed_rows if seeded else 0} probe={probe_project} "
         f"term_len={len(probe_term)} matched={matched} "
         f"gin_index={'yes' if uses_gin else 'no'} "
-        f"docno_index={'yes' if uses_docno_index else 'no'}"
+        f"docno_index={'yes' if uses_docno_index else 'no'} "
+        f"trgm_index={'yes' if uses_trgm else 'no'}"
     )
 
     failures = evaluate(
         plan=plan,
         docno_plan=docno_plan,
+        trgm_plan=trgm_plan,
         total_rows=total_rows,
         min_rows=min_rows,
         rls_on=bool(rls_on),

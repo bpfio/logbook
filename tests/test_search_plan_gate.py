@@ -36,11 +36,16 @@ SEQ_PLAN = """Limit
 DOCNO_PLAN = """Limit
   ->  Index Scan using idx_records_doc_pattern on records"""
 
+TRGM_PLAN = """Limit
+  ->  Bitmap Heap Scan on records
+        ->  Bitmap Index Scan on idx_records_text_trgm"""
+
 
 def _evaluate(**overrides):
     base = dict(
         plan=GIN_PLAN,
         docno_plan=DOCNO_PLAN,
+        trgm_plan=TRGM_PLAN,
         total_rows=6000,
         min_rows=5000,
         rls_on=False,
@@ -81,3 +86,14 @@ def test_role_downgrade_fails():
 def test_docno_prefix_without_index_fails():
     failures = _evaluate(docno_plan=SEQ_PLAN)
     assert any("idx_records_doc_pattern" in f for f in failures)
+
+
+def test_trgm_without_index_fails():
+    """中文多关键词退化为全表子串扫描必须判失败 (生产实测 5.8s)。"""
+    failures = _evaluate(trgm_plan=SEQ_PLAN)
+    assert any("idx_records_text_trgm" in f for f in failures)
+
+
+def test_trgm_missing_plan_fails():
+    failures = _evaluate(trgm_plan="")
+    assert any("idx_records_text_trgm" in f for f in failures)

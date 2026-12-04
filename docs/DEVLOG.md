@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (97)
+## 一、任务台账 (98)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-TRGM-1204 | closed | feat | 0.9.3：pg_trgm 中文关键词索引 + trgm 检索通道 + DB 256M | 本次提交 | 迁移 24 `idx_records_text_trgm`（GIN trgm over `coalesce(payload->>'text','')||' '||coalesce(payload->>'body','')`, 生产索引 95MB, 建索引 53s, 表总 481MB→577MB）; `db.trgm_tokens()` 只收 >=3 字符且剔除 `% _ \` 的关键词（pg_trgm 对 <3 字符 LIKE 抽不出三元组, 否则退化全扫）, `_search_fused` 新增 trgm 通道并入 RRF, 严格 AND 过紧时退到最具体两词重试一次, `min_score` 契约把 trgm 与 fulltext/exact 同列（不套余弦阈值）, 新增 mode `trgm_keyword`; 生产实测 3 词 ILIKE 全表 5.8s → 索引 `EXPLAIN` 234ms、服务端检索 160ms, `契税 计税依据 成交价格` Top3 = 公告2021年25号/公告2021年23号/契税法, 26 题金标仍 0.8846/0.6564（自然语言整句不触发 trgm）; doctor 新增中文关键词索引断言（schema 限定名, 避开 search_path 假红灯）, `check_search_plan.py` 六项断言（生产只读 + 2 万行播种 `trgm_index=yes`）; postgres 限额 128M→256M（稳态 84MiB）; 备份 `logbook_pre_0.9.3_20261204_1104.dump` (83MB) + `compose.yaml.bak_093`; gate 6/6 全绿 (DEV-2026-12-04-13) |
 | L-STATE-1204E | closed | docs | 收尾验收：0.9.2 生产可用性确认 | 本次提交 | 只读验收，未改生产数据、未重建容器: 容器 `logbook:0.9.2` + `pgvector/pgvector:pg18` Up, RestartCount=0; doctor 全绿 (时钟 +0.002s / PG 18.6+pgvector / 单用户 RLS 关闭 / 伪向量闸门关闭 / tsv 23509 行 / 法规向量无缺失 / spark_maas 768 维 405ms); 金标 26 题 recall@5=0.8846 MRR@5=0.6564 (失败 miss_out_of_pool=1 ranked_low=2); check_search_plan PASS (`records=23509 gin_index=yes docno_index=yes`); docker stats app 92.95/512MiB、pg 113.2/128MiB; MCP 直连 `ssh nas mcp` 返回 9 工具; 实测检索 A 文号 `财税〔2019〕13号` channels=[exact,fulltext,vector] 第 1 名 score 1.0, 检索 B `小微企业 增值税 免税 月销售额10万` 走 semantic_vector 真向量 Top3 合理; 已知不阻塞: 中文多关键词仍需 pg_trgm、MCP 冷连接墙钟 4s 级、pg 内存 88%; 会话状态记 `docs/session_state_2026-12-04.md` 第十三节; 检查点 `CHK-20261204-FINAL-USABLE` (DEV-2026-12-04-12) |
 | L-STATE-1204D | closed | docs | 会话状态总归档（0.9.2 收口） | 本次提交 | `docs/session_state_2026-12-04.md` 第十二节: 0.9.2 权威状态 (迁移 23 / 工具 9 / restarts=0 / mem 89.28MiB)、26 题金标 0.8846/0.6564、三项遗留处理与证据、三条未决、备份与回滚、恢复入口; 提交链 `05f23cf → 2eb3307 → bc7bc43 → d0e7821`; 生产检查点 `CHK-20261204-0.9.2-FINAL` 已写入 session_checkpoint; 本地 HEAD = origin/main, 工作区 clean (DEV-2026-12-04-11) |
 | L-WRITE-VALID-RECENCY | closed | fix | 0.9.2：写入契约校验全路径 + 时效意图加权 + 向量补齐工具 | 本次提交 | ①F-SCHEMA-GAP: `db.upsert_record` 的新增/全量覆盖/patch 三条路径统一调用 `validate_payload_schema`（此前仅 patch 分支）; 生产存量预检: `tax_regulation_article` 额外字段 0 条, 其余数据集无 additionalProperties:false 约束; 夹具按 schema 补齐必填字段 (sys_task/sys_devlog/sys_finding/sys_waiting); ②F-GOLD-RECENCY: 金标 20→26 条（新增 6 条时效意图用例）, 新增 `doc_year` + `recency_factor`（查询含 最新/现行/现在/目前/当前/今年/新规 时, 近 3 年线性加成, `LOGBOOK_RECENCY_BOOST` 默认 0.03, 仅法规数据集）; 生产只读实测 recall@5 0.80→0.8846, MRR@5 0.5767→0.6564, #9 由 15→1, 新增 #22/#26 分别 5/3, 原 20 题无一回归; ③F-DATA-NOVEC: 新增 `scripts/backfill_embeddings.py`（只补 embedding IS NULL 且非 cancelled, UPDATE 带 NULL 守卫, 幂等）, doctor 2.8 断言"在库法规缺向量=0"; 单测 3 项 + 集成 1 项, gate 6/6 全绿 (DEV-2026-12-04-10) |
@@ -189,6 +190,31 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-04-13] 0.9.3：pg_trgm 中文关键词索引 + trgm 检索通道 + DB 内存 256M — ✅ 闭环
+
+**故障现象**: `记录检索 "小微企业 增值税 免税 月销售额10万"` 只回 `channels=[vector]`, 全文通道零命中; 手工 `payload ILIKE` 三词全表扫描实测 5.8s (`Rows Removed by Filter: 23411`, buffers 39364)。
+
+**根因**: ① `tsv_content` 由 `to_tsvector('simple', …)` 生成, simple 不做中文切词, 整句是一个 lexeme, 空格分隔的中文关键词走 `plainto_tsquery` 基本零命中; ② 字面匹配只剩全表子串扫描, 表总 481MB / 正文 19MB, 128MB `shared_buffers` 装不下, 每次 2–6 秒, 因此历史上只能靠向量通道兜底。
+
+**解决方案**:
+1. 迁移 24 建表达式 GIN `idx_records_text_trgm` = `(coalesce(payload->>'text','')||' '||coalesce(payload->>'body','')) gin_trgm_ops`。正文实测全在这两个键 (各 9.4MB), 其余 payload 键合计 <0.2MB, 故不索引整个 `payload::text` (省掉 JSON 结构噪声与体积)。
+2. `db.trgm_tokens()` 只保留长度 >=3 且剔除 `% _ \` 的关键词: pg_trgm 对 <3 字符的 LIKE 模式抽不出三元组, 2 字词 ("免税") 送进去会让规划器退回全表扫描; 长词优先排序, 最多 4 个, 使 AND 更紧、命中集更小。
+3. `_search_fused` 新增第三通道: `expr ILIKE '%词%' AND …` 走索引, 结果按 RRF 与 vector/fulltext/exact 融合; 严格 AND 零命中时退到最具体的两个词重试一次; `min_score` (余弦契约) 不套 trgm 命中; 单通道模式名 `trgm_keyword`。
+4. `doctor` 断言 trgm 索引存在且被 ILIKE 计划命中 (用 schema 限定名 `shared.idx_records_text_trgm`, 因为连接 `search_path="$user", public`, 裸名会假红灯); `check_search_plan.py` 升为六项断言, 生产只读与 2 万行播种两种模式都要求 `trgm_index=yes`。
+5. postgres 容器限额 128M→256M (trigram 95MB + HNSW 85MB 需要缓存余量)。
+
+**验证证据**:
+- 生产迁移日志 `Database migrations ready: adopted=[] applied=['24_trgm_keyword_index.sql']`, 建索引耗时 53s, 索引 95MB, 表总 481MB→577MB。
+- `EXPLAIN (ANALYZE)` 3 词 ILIKE: `Bitmap Index Scan on idx_records_text_trgm … rows=318`, 执行 234ms (对比全表 5.8s)。
+- 服务端分层: `embed=432ms` + `search=160ms`; MCP 墙钟 3.7–4.6s 中约 2.5s 是 ssh 建连 + 握手。
+- 语义仍有效: `小微企业 增值税 免税 月销售额10万` → `hybrid_rrf`, channels `[vector, trgm]`, Top3 含 `财税〔2019〕13号`; `契税 计税依据 成交价格` Top3 = 公告2021年25号 / 公告2021年23号 / 契税法。
+- 26 题金标 `recall@5=0.8846 / MRR@5=0.6564` 与 0.9.2 完全一致 —— 金标是自然语言整句, 不触发 trgm 通道, 属预期, 说明本批次没有把已有排序搅乱。
+- `gate.sh full` 6/6 全绿; 隔离库 2 万行播种 `check_search_plan` 输出 `trgm_index=yes`。
+
+**未覆盖 (诚实标注)**: 近义表达 ("小卖部" → "个体工商户") 仍然只能靠向量; 自然语言整句不切词, 金标 #2/#10/#13 仍是老问题; trigram 索引让每次 upsert 多维护开销 (未单独压测, 231 行写入回放未出现异常)。
 
 ---
 

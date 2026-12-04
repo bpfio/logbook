@@ -120,6 +120,9 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | 门禁探针"虚绿" | `check_search_plan.py` 空库走 SKIP，正常门禁里断言从未执行；且拿 `doc_no` 当查询词时，simple 分词把 `PLANPROBE-1` 拆成 `'planprobe' & '-1'`，2 万行下规划器选 Seq Scan（34ms）→ 误报 `gin_index=no` | 已修（DEV-2026-12-04-05）：探针改用与 `db._search_fused` 同形的 SQL；`--seed` 在隔离库播种 2 万行（生产量级）并在结束时清理；只读模式从真实记录取整行词元做高选择度查询；数据量不足直接失败。**门禁里的"通过"必须来自真实断言，SKIP 不算通过** |
 | 文号前缀把索引拖成全扫 | `starts_with(doc_no, prefix||'#')` 写进相关子查询，每行执行一次（生产 SubPlan rows=16330），23,506 行 Seq Scan 733ms；默认排序规则的 btree 也不支持 LIKE 前缀 | 已修（DEV-2026-12-04-08）：SQL 改常量 `doc_no LIKE '父单号#%'`（Python 侧转义 `%/_/\`），迁移 23 建 `(project_id, doc_no text_pattern_ops)`；实测 `BitmapOr`，单查询 0.16ms，生产热态 830ms→17ms。**前缀匹配必须用 text_pattern_ops 索引 + 常量模式** |
 | doctor 内存探针永远失败 | doctor 在 `logbook-app` 容器内执行，容器里没有 docker CLI，`docker stats` 永远拿不到输出 → 常亮黄灯 | 已修（DEV-2026-12-04-08）：`shutil.which('docker')` 判定，无 CLI 时明确输出"跳过（容器内无 docker CLI）"；要看内存去宿主执行 |
+| 中文多关键词检索全表扫描 | `to_tsvector('simple', …)` 不切中文，整句是一个 lexeme，空格分隔关键词对 tsquery 基本零命中；补字面匹配只能 `payload ILIKE`，481MB 表 / 128MB 缓存实测 3 词 5.8 秒 | 0.9.3 已修（DEV-2026-12-04-13）：迁移 24 建表达式 GIN `idx_records_text_trgm`（`text`+`body` 两个 payload 键，95MB），`db.trgm_tokens()` 只收 >=3 字符关键词，`_search_fused` 新增 `trgm` 通道并入 RRF。实测 3 词 5.8s → 索引执行 234ms / 服务端检索 160ms。**pg_trgm 对 <3 字符的 LIKE 模式抽不出三元组，2 字词送进去反而退回全扫，必须过滤** |
+| trgm 索引探针假红灯 | 连接 `search_path="$user", public`，`to_regclass('idx_records_text_trgm')` 返回 NULL | 用 schema 限定名 `shared.idx_records_text_trgm`；同理 `pg_relation_size()` 也要带 schema |
+| postgres 内存上限 | 0.9.2 及以前 128M，trigram(95MB)+HNSW(85MB) 会互相挤掉缓存 | 0.9.3 起 256M（`compose.yaml` 与生产同步）；实测稳态 84MiB/256MiB |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 

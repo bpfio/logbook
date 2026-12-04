@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-04
+
+### Added
+- 迁移 24 `idx_records_text_trgm`: `pg_trgm` 表达式 GIN 索引, 覆盖 `payload->>'text'` 与 `payload->>'body'` (生产 19MB 正文, 索引 95MB), 为中文多关键词提供字面召回。
+- 检索第三通道 `trgm`: `record_search` 在 hybrid/fulltext 模式下, 对 >=3 字符的空格分隔关键词走 `ILIKE` AND + 三元组索引, 与 vector/fulltext/exact 一同进入 RRF 融合; 严格 AND 过紧时自动退到最具体的两个关键词重试一次。
+- `doctor` 新增"中文关键词索引"断言: `shared.idx_records_text_trgm` 必须存在且被 `ILIKE` 计划命中。
+- `check_search_plan.py` 升为六项断言: 新增中文多关键词必须命中 trgm 索引 (生产只读与 2 万行播种两种模式都实测通过)。
+
+### Changed
+- postgres 容器内存限额 128M → **256M** (compose SSOT + 生产 `compose.yaml`), 为 trigram + HNSW 留缓存余量; 实测稳态占用 84MiB/256MiB。
+- `db.trgm_tokens()`: 只保留长度 >= 3 且不含 `% _ \` 的关键词 —— pg_trgm 对 <3 字符的 LIKE 模式抽不出三元组, 2 字词送进去会退化成全表扫描。
+
+### Fixed
+- `doctor` 检查 trgm 索引时使用 schema 限定名 `shared.idx_records_text_trgm`, 避免 `search_path="$user", public` 下的假红灯。
+
+### 实测 (生产 23,510 行)
+
+| 场景 | 0.9.2 | 0.9.3 |
+|---|---|---|
+| `小微企业 增值税 免税` 类 3 词 ILIKE 全表扫描 | 5.8s | 走索引, `EXPLAIN` 执行 234ms (冷) / 服务端检索 160ms (热) |
+| 多关键词召回通道 | 仅 vector | vector + trgm (`mode=hybrid_rrf`) |
+| `契税 计税依据 成交价格` Top3 | 未验证 | 公告2021年25号 / 公告2021年23号 / 契税法 |
+| 26 题金标 | recall@5 0.8846 / MRR 0.6564 | 不变 (金标为自然语言整句, 不触发 trgm 通道) |
+
 ## [0.9.2] - 2026-12-04
 
 ### Added

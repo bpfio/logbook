@@ -10,7 +10,13 @@ import uuid
 
 import pytest
 
-from logbook.db import db, doc_number_variants, keyword_tokens, looks_like_doc_number
+from logbook.db import (
+    db,
+    doc_number_variants,
+    keyword_tokens,
+    looks_like_doc_number,
+    trgm_tokens,
+)
 from logbook.models import DataRecord
 
 PROJECT = "test_proj"
@@ -50,6 +56,60 @@ def test_keyword_tokens_only_for_spaced_queries():
     assert keyword_tokens("小微企业 增值税 免税") == ["小微企业", "增值税", "免税"]
     assert keyword_tokens("小微企业月销售额多少以下免征增值税") == []
     assert keyword_tokens("a 增值税") == []
+
+
+def test_trgm_tokens_drops_short_tokens_and_wildcards():
+    """pg_trgm 对 <3 字符的 LIKE 模式抽不出三元组, 2 字词必须留在向量/全文通道。"""
+    assert trgm_tokens("小微企业 增值税 免税") == ["小微企业", "增值税"]
+    assert trgm_tokens("增值税 免税") == []
+    assert trgm_tokens("免税 政策") == []
+    tokens = trgm_tokens("月销售额10万 增值税 5% 小微企业 a_b 50%")
+    assert "月销售额10万" in tokens
+    assert all("%" not in t and "_" not in t and "\\" not in t for t in tokens)
+
+
+def test_trgm_tokens_prefers_long_tokens_and_caps_count():
+    tokens = trgm_tokens("甲乙丙丁 甲乙丙 甲乙 增值税 消费税 印花税 关税 房产税")
+    assert len(tokens) == 4
+    assert tokens[0] == "甲乙丙丁"
+    assert all(len(t) >= 3 for t in tokens)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_chinese_multi_keyword_hits_trgm_channel():
+    """中文多关键词必须走 pg_trgm 通道召回 (simple 分词对该类查询零命中)。"""
+    await db.connect()
+    tag = uuid.uuid4().hex[:4]
+    await db.bulk_upsert_records(
+        [
+            DataRecord(
+                project_id=PROJECT,
+                dataset_code=DATASET,
+                doc_no=f"TG-{tag}-01",
+                entity_name="测试机关",
+                payload={"text": "小微企业月销售额10万元以下的增值税小规模纳税人, 免征增值税。"},
+            ),
+            DataRecord(
+                project_id=PROJECT,
+                dataset_code=DATASET,
+                doc_no=f"TG-{tag}-02",
+                entity_name="测试机关",
+                payload={"text": "企业所得税汇算清缴申报期限为次年五月底。"},
+            ),
+        ]
+    )
+    rows, mode = await db.search_records(
+        project_id=PROJECT,
+        dataset_code=DATASET,
+        query_text="小微企业 增值税 免税",
+        limit=5,
+        return_mode=True,
+    )
+    assert rows, "中文多关键词查询必须召回记录"
+    assert rows[0]["doc_no"] == f"TG-{tag}-01"
+    assert "trgm" in rows[0]["channels"]
+    assert mode in {"trgm_keyword", "hybrid_rrf"}
 
 
 async def _seed_docno() -> tuple[str, str]:

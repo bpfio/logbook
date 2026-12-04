@@ -7,6 +7,15 @@
 > 0.9.1 增量（同日已部署，DEV-2026-12-04-08）：迁移 23 `idx_records_doc_pattern` 文号前缀索引 + doctor 内存探针假告警修正；无数据变更。
 > 0.9.2 增量（同日已部署，DEV-2026-12-04-10）：无新迁移；写入契约全路径校验 + 时效意图加权 + `scripts/backfill_embeddings.py` 向量补齐。上线后执行一次
 > `docker exec logbook-app python /app/scripts/backfill_embeddings.py --project taxbase --dataset tax_regulation`（幂等，只补 `embedding IS NULL` 且非 cancelled）。
+> 0.9.3 增量（同日已部署，DEV-2026-12-04-13）：迁移 24 `idx_records_text_trgm`（pg_trgm 表达式 GIN，生产索引 95MB，建索引 53s，启动时自动应用）+ 检索 `trgm` 通道 + **postgres 限额 128M → 256M**。切换步骤与 0.9.0 相同，额外一步：
+> ```bash
+> ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+>   cd /share/CACHEDEV1_DATA/Container/logbook && cp -p compose.yaml compose.yaml.bak_093 && \
+>   sed -i "s#image: logbook:0.9.2#image: logbook:0.9.3#" compose.yaml && \
+>   sed -i "s#memory: 128M#memory: 256M#" compose.yaml && docker compose down && docker compose up -d'
+> ```
+> 验收追加：`doctor` 必须出现"中文关键词索引: idx_records_text_trgm 命中"；`check_search_plan.py` 必须输出 `trgm_index=yes`。
+> 回滚 0.9.3：改回 0.9.2 镜像与 128M 限额并 `down/up`；迁移 24 只新增扩展与索引，不需要反向迁移（如需彻底清理：`DROP INDEX shared.idx_records_text_trgm;`）。
 
 ## 一、变更与兼容性
 

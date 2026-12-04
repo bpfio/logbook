@@ -280,3 +280,55 @@
 ### 5. 检查点
 
 收尾检查点 `CHK-20261204-FINAL-USABLE` 已写入 `session_checkpoint`，id **26418**（`logbook` 项目，`status=recorded`，`commit_head=133015a`）。
+
+---
+
+## 十四、0.9.3：pg_trgm 中文关键词索引上线（2026-12-04 11:15）
+
+### 1. 当前权威状态
+
+| 项 | 状态 |
+|---|---|
+| 版本 | `0.9.3`（本地 HEAD 见文末；迁移 01–24） |
+| 生产 | `logbook:0.9.3` + `pgvector/pgvector:pg18`；postgres 限额 **256M**；restarts=0 |
+| 内存 | app 122.2MiB/512MiB、postgres 84.29MiB/256MiB（索引已建好后的稳态） |
+| 索引 | `shared.idx_records_text_trgm` 95MB；`shared.records` 总 577MB（0.9.2 时 481MB） |
+| 金标 | 26 题 recall@5 **0.8846** / MRR@5 **0.6564**（与 0.9.2 一致，未回归） |
+| 检索计划 | 生产只读 + 隔离库 2 万行播种均为 `gin_index=yes docno_index=yes trgm_index=yes` |
+| doctor | 全绿，新增"中文关键词索引: idx_records_text_trgm 命中" |
+| 备份 | `backups/logbook_pre_0.9.3_20261204_1104.dump`（83MB）；`compose.yaml.bak_093` |
+| 回滚 | 改回 0.9.2 镜像 + 恢复 128M 限额；迁移 24 只新增索引与扩展，回滚无需反向迁移（可 `DROP INDEX shared.idx_records_text_trgm`） |
+
+### 2. 改了什么
+
+1. **迁移 24**：`CREATE EXTENSION IF NOT EXISTS pg_trgm` + 表达式 GIN 索引 `(coalesce(payload->>'text','') || ' ' || coalesce(payload->>'body','')) gin_trgm_ops`。正文实测全部落在这两个 payload 键，不索引整个 `payload::text`。
+2. **`db.trgm_tokens()`**：只保留 >=3 字符、剔除 `% _ \` 的关键词（pg_trgm 对 <3 字符 LIKE 抽不出三元组，2 字词会让规划器退回全扫），长词优先、最多 4 个。
+3. **`_search_fused` 第三通道 `trgm`**：`ILIKE '%词%' AND …` 走索引，按 RRF 与 vector/fulltext/exact 融合；严格 AND 零命中时退到最具体的两词重试一次；`min_score`（余弦契约）不套 trgm；新增模式名 `trgm_keyword`。
+4. **doctor 断言** + **`check_search_plan.py` 六项断言**（新增 trgm 计划断言，不允许静默跳过）。
+5. **postgres 限额 128M → 256M**（compose SSOT、`.example`、生产 `compose.yaml` 同步）。
+
+### 3. 实测数据
+
+| 场景 | 0.9.2 | 0.9.3 |
+|---|---|---|
+| 3 词中文 ILIKE（全表） | 5.8s（`Rows Removed 23411`） | `Bitmap Index Scan on idx_records_text_trgm`，执行 **234ms**（冷） |
+| 服务端分层 | — | `embed=432ms` + `search=160ms` |
+| 通道 | `[vector]` | `[vector, trgm]`（`mode=hybrid_rrf`） |
+| `小微企业 增值税 免税 月销售额10万` | Top3 无 13 号文 | Top3 含 `财税〔2019〕13号` |
+| `契税 计税依据 成交价格` | 未验证 | 公告2021年25号 / 公告2021年23号 / 契税法 |
+| 建索引耗时 | — | 53s（迁移内自动完成） |
+
+### 4. 已知边界（不粉饰）
+
+1. 金标指标没变 —— 26 题全是自然语言整句，不产生 `trgm_tokens`。要提升 #2/#10/#13 得做中文切词/近义改写，属于下一条独立议题。
+2. 近义表达（"小卖部"→"个体工商户"）依旧只能靠向量通道。
+3. trigram 索引使每次 upsert 多一次索引维护，未单独压测写吞吐；23 笔写入回放无异常。
+4. MCP 墙钟 3.7–4.6s 里约 2.5s 是 ssh 建连 + 握手，服务端本身 0.6s 级。
+
+### 5. 恢复入口
+
+```bash
+ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker exec logbook-app python -m logbook.cli doctor; \
+  docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000'
+```

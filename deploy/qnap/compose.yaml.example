@@ -45,7 +45,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 128M
+          memory: 256M
     environment:
       - POSTGRES_DB=logbook
       - POSTGRES_USER=postgres

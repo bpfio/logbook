@@ -41,6 +41,13 @@ HYBRID_FULLTEXT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_FULLTEXT_WEIGHT", "1.0"
 HYBRID_EXACT_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_EXACT_WEIGHT", "3.0"))
 # 关键词覆盖度加成: 空格分隔查询在已召回候选内按命中词占比微调排序 (零额外 I/O)
 HYBRID_KEYWORD_BOOST = float(os.getenv("LOGBOOK_HYBRID_KEYWORD_BOOST", "0.15"))
+# 中文多关键词通道 (pg_trgm): 表达式必须与 sql/24_trgm_keyword_index.sql 的索引逐字一致,
+# 否则规划器认不出索引, 又会退回全表子串扫描 (生产实测 3 词 5.8s)。
+TRGM_TEXT_EXPR = "coalesce(payload->>'text', '') || ' ' || coalesce(payload->>'body', '')"
+HYBRID_TRGM_WEIGHT = float(os.getenv("LOGBOOK_HYBRID_TRGM_WEIGHT", "1.0"))
+# pg_trgm 无法为少于 3 字符的 LIKE 模式抽取三元组, 2 字词进该通道会退化成全表扫描
+TRGM_MIN_TOKEN_LEN = 3
+TRGM_MAX_TOKENS = 4
 
 # 结构化文号特征: 年份方括号、第 N 号、〔…〕 包裹
 DOCNO_IDENTIFIER_RE = re.compile(r"[〔\[【（(]\s*(?:19|20)\d{2}\s*[〕\]】）)]|第\s*\d+\s*号")
@@ -87,6 +94,26 @@ def keyword_tokens(text: str, max_tokens: int = 6) -> list[str]:
     tokens = [t for t in re.split(r"\s+", (text or "").strip()) if len(t) >= 2]
     if len(tokens) < 2:
         return []
+    return tokens[:max_tokens]
+
+
+def trgm_tokens(text: str, max_tokens: int = TRGM_MAX_TOKENS) -> list[str]:
+    """抽取可走 pg_trgm 索引的关键词: 空格分隔、长度 >= 3、剔除 LIKE 通配符。
+
+    pg_trgm 对少于 3 个字符的 LIKE 模式抽不出三元组, 2 字词 (如"免税") 送进该通道
+    会让规划器退化回全表扫描, 故在此过滤; 长词更具体, 排序后优先保留, 同时把
+    AND 条件收得更紧、命中集更小。
+    """
+    tokens: list[str] = []
+    for raw in re.split(r"\s+", (text or "").strip()):
+        cleaned = raw.replace("%", "").replace("_", "").replace("\\", "")
+        if len(cleaned) < TRGM_MIN_TOKEN_LEN or not any(ch.isalnum() for ch in cleaned):
+            continue
+        if cleaned not in tokens:
+            tokens.append(cleaned)
+    if len(tokens) < 2:
+        return []
+    tokens.sort(key=len, reverse=True)
     return tokens[:max_tokens]
 
 # 时效加权: 仅对法规类数据集生效, 依据 payload 中已采集的时效列
@@ -1543,6 +1570,7 @@ class Database:
         wants_vector = "vector" in channels and bool(query_vector)
         # 文号精确通道: 与 search_mode 无关, 只要查询形如文号就在同一份候选池里参与融合
         docno_variants = doc_number_variants(query_text) if (query_text and looks_like_doc_number(query_text)) else []
+        trgm_terms = trgm_tokens(query_text) if wants_text else []
         if not wants_text and not wants_vector and not docno_variants:
             # 请求了检索但所需通道不可用 (例如强制 semantic 而嵌入降级):
             # 必须返回空并显式标注, 绝不能退化成浏览全表
@@ -1576,6 +1604,7 @@ class Database:
                 "vector": HYBRID_VECTOR_WEIGHT,
                 "fulltext": HYBRID_FULLTEXT_WEIGHT,
                 "exact": HYBRID_EXACT_WEIGHT,
+                "trgm": HYBRID_TRGM_WEIGHT,
             }.get(channel, HYBRID_FULLTEXT_WEIGHT)
             entry["rrf"] += weight / (HYBRID_RRF_K + rank)
 
@@ -1693,12 +1722,46 @@ class Database:
                     raw = float(row["score"])
                     merge(row, "fulltext", rank, raw / (1.0 + raw))
 
+            # 中文多关键词通道 (pg_trgm 表达式 GIN 索引): tsvector 对空格分隔的中文
+            # 关键词零命中, 全表子串 AND 在 NAS 上 5.8 秒; 走三元组索引后是毫秒级。
+            if trgm_terms:
+
+                async def _trgm_rows(terms: list[str]) -> list[Any]:
+                    t_params = list(base_params)
+                    clauses: list[str] = []
+                    for term in terms:
+                        t_params.append(f"%{term}%")
+                        clauses.append(f"{TRGM_TEXT_EXPR} ILIKE ${len(t_params)}")
+                    t_params.append(pool)
+                    t_lim = len(t_params)
+                    t_sql = f"""
+                        SELECT id, project_id, dataset_code, parent_id, batch_id,
+                               doc_no, entity_name, amount, currency, event_date,
+                               status, payload, created_at, updated_at,
+                               1.0::float8 AS score
+                        FROM shared.records
+                        WHERE {' AND '.join(base_conditions)}
+                          AND {' AND '.join(clauses)}
+                        ORDER BY event_date DESC, id DESC
+                        LIMIT ${t_lim};
+                    """
+                    return await conn.fetch(t_sql, *t_params)
+
+                t_rows = await _trgm_rows(trgm_terms)
+                if not t_rows and len(trgm_terms) > 2:
+                    # 严格 AND 过紧时退一步: 只留最具体的两个关键词, 仍走同一索引
+                    t_rows = await _trgm_rows(trgm_terms[:2])
+                if t_rows:
+                    used_channels.append("trgm")
+                for rank, row in enumerate(t_rows, start=1):
+                    merge(row, "trgm", rank, 1.0)
+
         validity_aware = bool(dataset_code and dataset_code.strip().lower() in VALIDITY_AWARE_DATASETS)
         results: list[dict[str, Any]] = []
         max_rrf = max((e["rrf"] for e in fused.values()), default=0.0) or 1.0
         # 空格分隔的多关键词查询: 在已召回候选内按"命中词占比"微调排序。
-        # 中文 simple 分词不切词, 全库子串扫描在这台 NAS 上要 2-4 秒 (128MB 缓存装不下),
-        # 故不做二次全表扫描, 只对候选池 (<=100 行) 做覆盖度打分, 额外 I/O 为零。
+        # 字面召回由 trgm 通道 (索引) 负责; 这里只对候选池 (<=100 行) 做覆盖度打分,
+        # 额外 I/O 为零, 不会退回 5.8 秒级的全表子串扫描。
         kw_tokens = keyword_tokens(query_text) if (query_text and wants_text) else []
         for entry in fused.values():
             payload = entry.get("payload") or {}
@@ -1732,7 +1795,7 @@ class Database:
             # min_score 契约是"余弦相似度", 只约束"纯向量命中";
             # 命中全文/文号精确通道的记录不受该阈值约束——各通道分数量纲不同,
             # 套用 0.40 会把"文号精确命中"直接筛成 0 条。
-            if min_score is not None and not ({"fulltext", "exact"} & set(entry["channels"])):
+            if min_score is not None and not ({"fulltext", "exact", "trgm"} & set(entry["channels"])):
                 vec_score = entry.get("vector_score")
                 if vec_score is not None and vec_score < min_score:
                     continue
@@ -1759,6 +1822,8 @@ class Database:
             mode = "fulltext_fallback"
         elif channels_used == ["exact"]:
             mode = "docno_exact"
+        elif channels_used == ["trgm"]:
+            mode = "trgm_keyword"
         else:
             mode = "hybrid_rrf"
         return (page, mode) if return_mode else page
