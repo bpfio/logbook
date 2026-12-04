@@ -332,3 +332,5 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
   docker exec logbook-app python -m logbook.cli doctor; \
   docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000'
 ```
+
+生产检查点：`CHK-20261204-0.9.3`（`logbook` 项目，id **26419**，`commit_head=d49e623`）。
