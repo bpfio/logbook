@@ -102,7 +102,7 @@ if [ "$MODE" = "integration" ] || [ "$MODE" = "full" ]; then
   # 回放脚本只验证写入幂等：清空身份走表属主通道，避免 RLS 把读回过滤成 0；
   # 同时放开跨项目通道（仅门禁隔离库）。
   LOGBOOK_AGENT_ID="" LOGBOOK_ALLOW_CROSS_PROJECT=1 \
-    run_step "replay_brix_writes.py (18 笔幂等重放)" "$PY" scripts/replay_brix_writes.py
+  run_step "replay_brix_writes.py (写入幂等重放)" "$PY" scripts/replay_brix_writes.py
   run_step "measure_brief.py (brief token 度量 vs 基线)" "$PY" scripts/measure_brief.py --project brix
   run_step "dedup_devlogs_dryrun.py (F14 清洗 dry-run, 只读)" "$PY" scripts/dedup_devlogs_dryrun.py
 fi

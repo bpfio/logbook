@@ -25,7 +25,7 @@
 
 ---
 
-## 🏛 核心架构与双平面隔离 (Dual-Plane Architecture)
+## 🏛 核心架构与项目分区 (Single-User, Project-Scoped)
 
 ```
                             ┌────────────────────────────────────────┐
@@ -42,17 +42,17 @@
      │ · 状态机 (planned~closed)│ · 故障现象 (problem)     │ · 核心原则 (summary)           │
      │ · 优先级 (P0~P3)        │ · 根因定位 (root_cause)  │ · 错误示范 (bad_practice)      │
      │ · 关联批次 (batch_id)    │ · 解决方案 (solution)    │ · 正确做法 (good_practice)     │
-     │ · Commit 证据指针       │ · 512 维向量 (pgvector)  │ · 边界约束 (constraints)       │
+     │ · Commit 证据指针       │ · 768 维向量 (pgvector)  │ · 边界约束 (constraints)       │
      └─────────────────────────┴──────────────────────────┴────────────────────────────────┘
                                                 │
                 ┌───────────────────────────────┴───────────────────────────────┐
-                │             双平面隔离底座 (PostgreSQL 18.6 GA + pgvector)      │
+                │             单用户底座 (PostgreSQL 18.6 GA + pgvector)          │
                 ├───────────────────────────────┬───────────────────────────────┤
-                │     共享控制面 (shared)       │     多租户数据面 (proj_{name}) │
+                │        共享事实面 (shared)     │      项目模式 (proj_{name})    │
                 ├───────────────────────────────┼───────────────────────────────┤
-                │ · shared.projects (注册中心)  │ · proj_brix.tasks / devlogs   │
-                │ · shared.rules (跨项目铁律)    │ · proj_logbook.tasks / devlogs│
-                │ · 全局向量索引 (HNSW 512维)    │ · 独立事务锁，物理模式隔离    │
+                │ · shared.records (通用事实表)  │ · tasks/devlogs 等兼容视图     │
+                │ · shared.projects (注册中心)   │ · 按 project_id 过滤           │
+                │ · HNSW 768 维 + tsvector 索引  │ · 无独立数据副本               │
                 └───────────────────────────────┴───────────────────────────────┘
 ```
 
