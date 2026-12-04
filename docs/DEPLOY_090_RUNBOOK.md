@@ -62,10 +62,12 @@ ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-st
     "select count(*) from public.schema_migrations"'
 
 # 2. 检索计划基线（关键：rls=False 且 gin_index=yes）
+#    只读模式：从真实记录取一行做探针，不写任何数据；records < 5000 行会直接失败（不再 SKIP）
 scp scripts/check_search_plan.py admin@<nas-host>:/tmp/
 ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
   docker cp /tmp/check_search_plan.py logbook-app:/tmp/ && \
   docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000'
+# 期望输出示例: rls=False current_user=logbook records=16330 seeded=0 probe=logbook term_len=… matched=1 gin_index=yes
 
 # 3. doctor
 ssh sysadmin@<logbook-ip> 'logbook doctor'

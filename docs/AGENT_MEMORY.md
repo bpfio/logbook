@@ -117,6 +117,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | `min_score` 与全文分不同量纲 | 余弦阈值被套到 ts_rank 归一化分上（文号命中仅 ~0.17），默认 0.40 会把全文结果筛空；嵌入不可用时检索直接全空 | 已修（DEV-2026-12-03-23）：向量通道不可用或命中 fulltext 时豁免阈值，纯向量仍按余弦过滤 |
 | 评测失败要能归因到数据 | 只看 `rank=None` 分不清"排序差"与"文档没向量/不存在/已取消" | `logbook eval` 现输出 expect_state 与四类失败：expect_missing / expect_no_vector / expect_cancelled / miss_out_of_pool / ranked_low |
 | RLS 可见性判定挤掉全文索引 | 数据面带 `LOGBOOK_AGENT_ID` 时 `SET ROLE` 触发 RLS，策略逐行调用 `acl_project_visible`（内含 3 个子查询），规划器放弃 `idx_records_tsv` 改走全扫：16,330 行 47ms → 970ms 热 / 13s 冷。实测三种 GUC 白名单写法（`current_setting` / `= ANY(...)`）仍是 Seq Scan，只有不套 RLS 才回到 27ms | 0.8.9 冻结为二值模式：无任何项目挂组 = open，数据面不降权；有挂组 = restricted，保留原语义。挂组/摘组自动换池（`db.refresh_acl_mode`）。**不要在挂组的项目上做中文全文检索压测，先看 acl_mode** |
+| 门禁探针"虚绿" | `check_search_plan.py` 空库走 SKIP，正常门禁里断言从未执行；且拿 `doc_no` 当查询词时，simple 分词把 `PLANPROBE-1` 拆成 `'planprobe' & '-1'`，2 万行下规划器选 Seq Scan（34ms）→ 误报 `gin_index=no` | 已修（DEV-2026-12-04-05）：探针改用与 `db._search_fused` 同形的 SQL；`--seed` 在隔离库播种 2 万行（生产量级）并在结束时清理；只读模式从真实记录取整行词元做高选择度查询；数据量不足直接失败。**门禁里的"通过"必须来自真实断言，SKIP 不算通过** |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 

@@ -103,6 +103,6 @@
 
 ### 复验发现（未修，待裁决）
 
-1. **门禁第 3 步是"虚绿"**：`check_search_plan.py` 在空库上因 `sample` 为空走 `SKIP` 分支，核心断言并不执行（正常 gate 跑完集成测试后数据已清理，正好落在这个分支）；手工灌 2 万行后它又误报 `gin_index=no`——探针把 `doc_no` 当查询词，`plainto_tsquery('simple','PLANPROBE-1')` 被拆成 `'planprobe' & '-1'`，规划器选 `Seq Scan`（34ms/20k 行）。与之对照，`db.search_records` 同形的真实 SQL（project 过滤 + `ts_rank_cd` 排序）明确走 `Bitmap Index Scan on idx_records_tsv`。**结论：检索本身高效，"每次门禁都验证了索引命中"不成立。** 最小修法：探针改用与 `db.search_records` 同形的 SQL，并由脚本自行播种确定性数据；`rows < min_rows` 从 `SKIP` 改为显式失败。
+1. **门禁第 3 步曾是"虚绿"（已修，DEV-2026-12-04-05）**：`check_search_plan.py` 原先在空库上因 `sample` 为空走 `SKIP` 分支，核心断言并不执行（正常 gate 跑完集成测试后数据已清理，正好落在这个分支）；手工灌 2 万行后它又误报 `gin_index=no`——探针把 `doc_no` 当查询词，`plainto_tsquery('simple','PLANPROBE-1')` 被拆成 `'planprobe' & '-1'`，规划器选 `Seq Scan`。修复后：探针 SQL 与 `db._search_fused` 全文通道同形；`--seed` 在隔离库播种 20,000 行（生产 16,330 量级）并在结束时清理、已有 ≥1000 行拒绝播种；只读模式从真实记录取整行词元（`md5(id)` 定序）保证 ≥1 命中；`records < min_rows` 直接失败，不再 SKIP。实测：空库无 seed `rc=1`／seed 20k `gin_index=yes`／生产形态只读 1.35s `gin_index=yes`／已有 2 万行带 `--seed` `rc=2` 拒绝播种；gate 第 3 步现输出 `records=20035 seeded=20000 matched=10 gin_index=yes`。
 2. **README 文档漂移**：架构图仍写"双平面隔离 / 多租户数据面 / HNSW 512 维"，与 0.9.0 单用户、`vector(768)` 现状不符（第 103 行已补单用户说明，但图未改）。
 3. **生产形态未变**：仍是 `logbook:0.8.8` / `schema_migrations=19`，本地 0.9.0 未部署。

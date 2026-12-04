@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 """检索计划基线检查 (0.9.0 单用户模式)。
 
-断言三件事:
+断言四件事:
 1. shared.records 的行级安全已关闭 (单用户前提);
 2. 数据面不降权 (current_user 是登录属主, 不是 lb_u_*);
-3. 数据量足够 (>= min_rows) 时, 全文检索必须命中 idx_records_tsv。
+3. 数据量足够 (>= min_rows)——不足直接失败, 不允许用 SKIP 伪装通过;
+4. 与 db.search_records 全文通道同形的查询必须命中 idx_records_tsv 且确有命中。
 
-用法: DATABASE_URL=... python scripts/check_search_plan.py [--min-rows 5000]
-退出码: 0 通过, 1 违反基线。
+历史坑位 (DEV-2026-12-04-04): 旧探针用 `doc_no` 当查询词, simple 分词把
+PLANPROBE-1 拆成 'planprobe' & '-1', 规划器改走 Seq Scan; 同时空库直接 SKIP,
+于是正常门禁里这条断言从未真正执行。
+
+--seed 仅供隔离测试库: 表内已有 >= 1000 行时拒绝播种, 防止在生产库写入探针数据。
+播种数据在检查结束后清理。不加 --seed 时为只读模式: 从真实记录中确定性地取一行,
+用该行 tsv 的全部词元做查询 (全词元 AND, 选择度极高), 因此生产库也能直接跑。
+
+用法:
+  DATABASE_URL=... python scripts/check_search_plan.py [--min-rows 5000] [--seed]
+退出码: 0 通过, 1 违反基线, 2 参数/环境错误。
 """
 
 from __future__ import annotations
@@ -16,47 +26,199 @@ import argparse
 import asyncio
 import os
 import sys
+from typing import Any
 
 from logbook.db import db
 
-EXPLAIN_SQL = """
-EXPLAIN (COSTS OFF)
-SELECT id FROM shared.records
-WHERE tsv_content @@ plainto_tsquery('simple', $1)
-LIMIT 20
+PROBE_PROJECT = "search_plan_probe"
+PROBE_DATASET = "tax_regulation_article"
+PROBE_TERM = "契税"
+# 按生产量级播种: 生产 shared.records 约 16,330 行; 小于约 1 万行时规划器会认为
+# 顺序扫描更便宜, 门禁就测不到生产形态下的选择, 变成另一种"虚绿"。
+SEED_ROWS = 20000
+SEED_SAFE_MAX_EXISTING = 1000
+
+# 与 db._search_fused 的全文通道同形: 同样的过滤、同样的排序、同样的 LIMIT 量级。
+FULLTEXT_PLAN_SQL = """
+EXPLAIN (ANALYZE, COSTS OFF)
+SELECT id, project_id, dataset_code, doc_no, entity_name, event_date, status, payload,
+       ts_rank_cd(tsv_content, plainto_tsquery('simple', $1)) AS score
+FROM shared.records
+WHERE project_id = $2
+  AND dataset_code = $3
+  AND status <> 'cancelled'
+  AND tsv_content @@ plainto_tsquery('simple', $1)
+ORDER BY score DESC, event_date DESC, id DESC
+LIMIT 50
+"""
+
+COUNT_MATCHED_SQL = """
+SELECT count(*) FROM shared.records
+WHERE project_id = $1
+  AND dataset_code = $2
+  AND status <> 'cancelled'
+  AND tsv_content @@ plainto_tsquery('simple', $3)
+"""
+
+# 只读模式的探针目标: 按 md5(id) 排序取固定一行 (确定性), 用整行词元作查询。
+PROBE_TARGET_SQL = """
+SELECT project_id, dataset_code,
+       array_to_string(tsvector_to_array(tsv_content), ' ') AS query_text
+FROM shared.records
+WHERE tsv_content IS NOT NULL
+  AND status <> 'cancelled'
+ORDER BY md5(id::text)
+LIMIT 1
 """
 
 
-async def _run(min_rows: int) -> int:
+def evaluate(
+    *,
+    plan: str,
+    total_rows: int,
+    min_rows: int,
+    rls_on: bool,
+    current_user: str,
+    matched: int,
+) -> list[str]:
+    """判定检索计划基线, 返回失败原因列表 (空列表 = 通过)。
+
+    纯函数: 不连接数据库, 便于单测锁定"数据不足/零命中不得静默通过"的契约。
+    """
     failures: list[str] = []
-    await db.connect()
-    async with db._pool.acquire() as conn:
-        rls_on = await conn.fetchval(
-            "SELECT relrowsecurity FROM pg_class WHERE oid = 'shared.records'::regclass;"
-        )
-        rows = await conn.fetchval("SELECT count(*) FROM shared.records;")
-        sample = await conn.fetchval("SELECT doc_no FROM shared.records LIMIT 1;")
-        current_user = await conn.fetchval("SELECT current_user;")
-        plan = ""
-        if sample:
-            plan = "\n".join(row[0] for row in await conn.fetch(EXPLAIN_SQL, sample))
-
-    uses_gin = "idx_records_tsv" in plan
-    print(
-        f"rls={rls_on} current_user={current_user} records={rows} "
-        f"gin_index={'yes' if uses_gin else 'no'}"
-    )
-
     if rls_on:
         failures.append("shared.records 仍启用 RLS: 逐行可见性判定会挤掉 GIN 索引")
     if str(current_user).startswith("lb_u_"):
         failures.append(f"数据面仍降权到 {current_user}: 单用户模式不应 SET ROLE")
+    if total_rows < min_rows:
+        failures.append(
+            f"数据量 {total_rows} < {min_rows}: 无法验证索引基线 (不再以 SKIP 通过, "
+            f"隔离库请加 --seed)"
+        )
+    if matched <= 0:
+        failures.append("探针查询零命中: 无法验证索引 (检查探针数据与查询词)")
+    elif "idx_records_tsv" not in plan:
+        failures.append(f"数据量 {total_rows} >= {min_rows} 但未命中 idx_records_tsv")
+    return failures
 
-    if not sample:
-        print("SKIP: shared.records 无数据, 跳过执行计划断言")
-    elif rows >= min_rows and not uses_gin:
-        failures.append(f"数据量 {rows} >= {min_rows} 但未命中 idx_records_tsv")
 
+async def _seed(conn: Any, rows: int) -> None:
+    await conn.execute(
+        "INSERT INTO shared.datasets(code, name, category) VALUES ($1, '条款级', 'legal') "
+        "ON CONFLICT DO NOTHING",
+        PROBE_DATASET,
+    )
+    await conn.execute(
+        "INSERT INTO shared.projects(slug, title, schema_name) VALUES ($1, '计划探针', $1) "
+        "ON CONFLICT DO NOTHING",
+        PROBE_PROJECT,
+    )
+    await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{PROBE_PROJECT}"')
+    await conn.execute(
+        """
+        INSERT INTO shared.records
+            (project_id, dataset_code, doc_no, entity_name, event_date, payload)
+        SELECT $1, $2, 'PLANPROBE-' || g, '计划探针',
+               DATE '2018-01-01' + (g % 900),
+               jsonb_build_object(
+                   'text',
+                   (CASE WHEN g % 2000 = 0 THEN '契税 计税依据 成交价格'
+                         ELSE '增值税 企业所得税 征管口径' END)
+                   || ' ' || g || repeat(' 征管口径说明文字', 12)
+               )
+        FROM generate_series(1, $3::int) AS g
+        """,
+        PROBE_PROJECT,
+        PROBE_DATASET,
+        rows,
+    )
+    await conn.execute("ANALYZE shared.records")
+
+
+async def _cleanup(conn: Any) -> None:
+    await conn.execute("DELETE FROM shared.records WHERE project_id = $1", PROBE_PROJECT)
+    await conn.execute("DELETE FROM shared.projects WHERE slug = $1", PROBE_PROJECT)
+    await conn.execute(f'DROP SCHEMA IF EXISTS "{PROBE_PROJECT}" CASCADE')
+    await conn.execute("ANALYZE shared.records")
+
+
+async def _readonly_target(conn: Any) -> tuple[str, str, str] | None:
+    row = await conn.fetchrow(PROBE_TARGET_SQL)
+    if not row or not (row["query_text"] or "").strip():
+        return None
+    return row["project_id"], row["dataset_code"], row["query_text"]
+
+
+async def _run(min_rows: int, seed: bool) -> int:
+    seed_rows = SEED_ROWS
+    seeded = False
+    await db.connect()
+    try:
+        async with db._pool.acquire() as conn:
+            rls_on = await conn.fetchval(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = 'shared.records'::regclass;"
+            )
+            current_user = await conn.fetchval("SELECT current_user;")
+            existing = int(await conn.fetchval("SELECT count(*) FROM shared.records;") or 0)
+
+            if seed:
+                if existing >= SEED_SAFE_MAX_EXISTING:
+                    print(
+                        f"ERROR: 表内已有 {existing} 行, 拒绝播种探针数据 "
+                        f"(阈值 {SEED_SAFE_MAX_EXISTING}); --seed 仅用于隔离测试库",
+                        file=sys.stderr,
+                    )
+                    return 2
+                await _seed(conn, seed_rows)
+                seeded = True
+
+            total_rows = int(await conn.fetchval("SELECT count(*) FROM shared.records;") or 0)
+            if seeded:
+                probe_project, probe_dataset, probe_term = PROBE_PROJECT, PROBE_DATASET, PROBE_TERM
+            else:
+                target = await _readonly_target(conn)
+                if target is None:
+                    print(
+                        f"FAIL: shared.records 无可用探针记录 (总行数 {total_rows}, "
+                        f"要求 >= {min_rows}, 且 tsv 非空); 隔离库请加 --seed",
+                        file=sys.stderr,
+                    )
+                    return 1
+                probe_project, probe_dataset, probe_term = target
+            matched = int(
+                await conn.fetchval(COUNT_MATCHED_SQL, probe_project, probe_dataset, probe_term) or 0
+            )
+            plan = "\n".join(
+                row[0]
+                for row in await conn.fetch(
+                    FULLTEXT_PLAN_SQL, probe_term, probe_project, probe_dataset
+                )
+            )
+    finally:
+        if seeded:
+            try:
+                async with db._pool.acquire() as conn:
+                    await _cleanup(conn)
+            except Exception as exc:  # noqa: BLE001 - 清理失败必须显式暴露
+                print(f"WARN: 探针数据清理失败: {exc}", file=sys.stderr)
+        await db.close()
+
+    uses_gin = "idx_records_tsv" in plan
+    print(
+        f"rls={rls_on} current_user={current_user} records={total_rows} "
+        f"seeded={seed_rows if seeded else 0} probe={probe_project} "
+        f"term_len={len(probe_term)} matched={matched} "
+        f"gin_index={'yes' if uses_gin else 'no'}"
+    )
+
+    failures = evaluate(
+        plan=plan,
+        total_rows=total_rows,
+        min_rows=min_rows,
+        rls_on=bool(rls_on),
+        current_user=str(current_user),
+        matched=matched,
+    )
     for f in failures:
         print(f"FAIL: {f}")
     print("PASS: 检索计划基线满足" if not failures else "FAILED")
@@ -66,12 +228,17 @@ async def _run(min_rows: int) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--min-rows", type=int, default=5000)
+    parser.add_argument(
+        "--seed",
+        action="store_true",
+        help="在隔离测试库播种确定性探针数据 (表内 >= 1000 行时拒绝执行)",
+    )
     args = parser.parse_args()
     if not os.getenv("DATABASE_URL"):
         print("ERROR: DATABASE_URL 未设置", file=sys.stderr)
         return 2
     try:
-        return asyncio.run(_run(args.min_rows))
+        return asyncio.run(_run(args.min_rows, args.seed))
     finally:
         try:
             asyncio.run(db.close())
