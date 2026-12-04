@@ -526,3 +526,83 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 ### 4. 当前状态一句话
 
 生产 = `logbook:0.9.4`，迁移 24，9 工具，两容器 restarts=0，doctor 全绿，检索计划三索引全 yes，金标 0.9231/0.6949。这是本项目目前最好的线上状态。
+
+## 十九、全量会话状态总归档（2026-12-04 12:45，收尾定版）
+
+本节是本次会话的权威快照，融合第十六节（0.9.3 现场复验）、第十七节（0.9.4 开发）、第十八节（0.9.4 部署）。数字全部为 12:45 现场实测。
+
+### 1. 权威状态
+
+| 项 | 值 |
+|---|---|
+| 版本 | `0.9.4` |
+| 生产镜像 | `logbook-app` = `logbook:0.9.4`；`logbook-postgres` = `pgvector/pgvector:pg18` |
+| 容器 | 均 Up，`RestartCount=0`，`StartedAt` 12:39:37/12:39:39（本次部署重建） |
+| 内存 | app **92.91MiB/512M**；postgres **189MiB/256M**（较部署初期 169MiB 上升，见未决事项 6） |
+| 迁移 | 24（0.9.4 无新迁移，启动 `adopted=[] applied=[]`） |
+| 数据 | `shared.records` = 23,518 行；表 577MB / 索引 tsv 131MB + trgm 96MB + hnsw 85MB |
+| 工具面 | MCP 9 个工具，`serverInfo.version = 0.9.4` |
+| 检索 | 5 通道：exact / fulltext / trgm / **title** / vector，RRF(k=60) 融合 |
+| 金标 | 26 题 `recall@5=0.9231`、`MRR@5=0.6949` |
+| 门禁 | `gate.sh full` 6/6 全绿；`check_search_plan` 三索引断言 `gin/docno/trgm=yes` |
+| 代码 | 本地 HEAD = `origin/main` = `512a6a8`，工作区 clean |
+
+### 2. 本次会话跨度
+
+| 阶段 | 内容 | 结果 |
+|---|---|---|
+| 0.9.2 | 写入契约三路径校验、时效意图加权、向量补齐脚本 | 金标 0.80 → 0.8846 |
+| 0.9.3 | 迁移 24 pg_trgm 表达式 GIN + `trgm` 通道 + postgres 128M→256M | 3 词 ILIKE 5.8s → 234ms；金标不回归 |
+| 状态归档 | 第十六节：现场复验，更正"库 577MB"实为表体量（库 914MB） | `9db668b` |
+| 0.9.4 开发 | 金标 #2/#10/#13 定位 → 字符 n-gram 方案实测否决 → 法规简称归一 `title` 通道 | 金标 0.8846 → **0.9231 / 0.6949**，#13 第 9 → 第 1 |
+| 0.9.4 部署 | 备份 → 构建 → 载入 → 切镜像 → down/up → 四项验收 | 生产 0.9.4 上线，`512a6a8` |
+
+### 3. 两条重要技术结论（供后续复用人）
+
+1. **中文整句不能靠字符重叠救**：4-gram/3-gram 覆盖度并入 RRF 使 `recall@5` 从 0.8846 掉到 0.7308，加成版 0.7692。原因有二：字面重叠无法区分"法律本体"与"引用该法的公告"；RRF 对新增通道极敏感（权重 0.2 即翻转整个候选池）。代码已整体删除，不留死分支。
+2. **简称归一是高性价比解法**：`税收征管法` → `税收征收管理法`，按 `doc_no` **前缀** 命中（复用 `idx_records_doc_pattern` 的 `text_pattern_ops`），热态 60ms；早期 `%名称%` 全表写法 520ms。仅当查询含归一表中的简称才触发，普通查询零额外 SQL。
+
+### 4. 本次会话检查点全集
+
+| 检查点 | id | 说明 |
+|---|---:|---|
+| `CHK-20261204-FINAL-USABLE` | 26418 | 0.9.2 收尾可用性确认 |
+| `CHK-20261204-0.9.3` | 26419 | 0.9.3 上线闭环 |
+| `CHK-20261204-SESSION-END` | 26420 | 0.9.3 定版总收尾 |
+| `CHK-20261204-0.9.3-CLOSE` | 26421 | 0.9.3 现场复验 + 库体量口径更正 |
+| `CHK-20261204-0.9.4-PREP` | 26423 | 0.9.4 代码就绪（当时未部署） |
+| `CHK-20261204-0.9.4-DEPLOYED` | 26425 | 0.9.4 生产部署与验收 |
+| `CHK-20261204-SESSION-FINAL` | 本节写入 | 全量会话状态总归档 |
+
+### 5. 未决事项（均不阻塞）
+
+1. 金标 #2：期望的 2019 年 13 号与语料中更新的同主题文件（2021 年 11 号等）存在时效口径冲突，需先定口径。
+2. 金标 #10：需要口语改写（小卖部→个体工商户/小规模纳税人）与阈值推理（8 万 < 10 万），属语义改写议题。
+3. rerank 密钥建议轮换；精排默认关闭，本轮全程未读取、未回显。
+4. 463 条历史 `sys_task` 缺 `payload.task_id/title`，patch 更新前需先补 payload。
+5. MCP 客户端长连接在容器重建后必然 `Transport closed`，重开会话即恢复；服务端可用 `ssh nas mcp` 直连自检。
+6. **新增观察项**：postgres 内存 189MiB/256M（74%），比部署初期 169MiB 高。若持续上行到 >230MiB，把限额抬到 384M 即可（`compose.yaml` 单点修改 + down/up）。
+
+### 6. 恢复与运维入口
+
+```bash
+ssh nas   # 宿主
+# docker 与 compose 目录
+D=/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker
+cd /share/CACHEDEV1_DATA/Container/logbook
+
+# 日常自检三连
+$D exec logbook-app python -m logbook.cli doctor
+$D exec logbook-app python /tmp/check_search_plan.py --min-rows 5000
+$D exec logbook-app python -m logbook.cli eval --project taxbase \
+  --dataset tax_regulation_article --aggregate-parent --min-recall 0.90 --min-mrr 0.68 --json
+```
+
+- 备份：`backups/logbook_pre_0.9.4_20261204_1238.dump`（83MB）
+- Compose 备份：`compose.yaml.bak_094`（0.9.3 配置）、`compose.yaml.bak_093`（0.9.2 配置）
+- 回滚 0.9.4：镜像改回 `logbook:0.9.3` + `down/up`，无迁移、无数据动作
+- 文档：本文件第十六~十九节、[DEVLOG.md](DEVLOG.md)（`L-TRGM-1204` / `L-ZH-TITLE-1204` / `L-DEPLOY-094`）、[DEPLOY_090_RUNBOOK.md](DEPLOY_090_RUNBOOK.md)、[AGENT_MEMORY.md](AGENT_MEMORY.md)
+
+### 7. 交接结论
+
+单用户 / 极简 / 高可靠三个目标当前全部成立并有实测支撑：9 工具、迁移 24、5 通道检索、两容器 restarts=0、doctor 全绿、门禁 6/6、金标 0.9231/0.6949。生产线可用，可长期观察；后续改动只要守住"金标不低于 0.92、门禁 6/6、doctor 全绿"三条线，就不会比现在更差。
