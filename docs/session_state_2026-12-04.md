@@ -395,3 +395,49 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 | `CHK-20261204-FINAL-USABLE` | 26418 | 0.9.2 收尾可用性确认 |
 | `CHK-20261204-0.9.3` | 26419 | 0.9.3 上线闭环 |
 | `CHK-20261204-SESSION-END` | 26420 | 本次会话总收尾（0.9.3 定版） |
+
+## 十六、全量会话状态保存（2026-12-04 11:23，用户交接前最后一次落盘）
+
+本节是对第十五节的现场复核 + 口径修正，所有数字均为 2026-12-04 11:20–11:24 实测，非沿用旧值。
+
+### 1. 现场复核结果
+
+| 项 | 实测 |
+|---|---|
+| 容器 | `logbook-app` = `logbook:0.9.3`、`logbook-postgres` = `pgvector/pgvector:pg18`，均 Up，`RestartCount=0`；`StartedAt` 11:09:53/11:09:55（本轮 compose down/up 后重起，非崩溃重启） |
+| 内存 | app 快照 140.5MiB/512M（抓取时正在做嵌入调用），空闲 92.7MiB 量级；postgres 157.2MiB/256M |
+| 迁移 | `public.schema_migrations` 最大版本 24（11:06:21 应用） |
+| 数据 | `shared.records` = 23,513 行：`tax_regulation` 5,057 + `tax_regulation_article` 16,330 + 其它 2,126 |
+| 体量 | 表 `records` 577MB、`idx_records_tsv` 131MB、`idx_records_text_trgm` 96MB；**数据库整体 914MB**（第十五节写的 577MB 是表体量，非库体量，此处更正口径） |
+| doctor | 全绿：时钟漂移 +0.022s、PG 18.6 + pgvector、单用户 RLS 关闭、伪向量闸门关闭、tsv 23,512 行、法规向量无缺失、`idx_records_text_trgm` 命中、`spark_maas` 768 维 633ms |
+| 金标 | 26 题 `recall@5=0.8846`、`MRR@5=0.6564`；失败归因 `miss_out_of_pool=1`（#10）、`ranked_low=2`（#2、#13），与 0.9.2 完全一致 |
+| MCP | `serverInfo` = `logbook-mcp-server 0.9.3`；`tools/list` 返回 9 个：`dataset_manage / export_markdown / logbook_brief / project_manage / record_query / record_search / record_stats / record_upsert / records_bulk_upsert` |
+
+检索冒烟（MCP `record_search`，`taxbase` 默认条款集 + 父单聚合）：
+
+- 查询「契税 计税依据 成交价格」→ 第 1 名 `中华人民共和国契税法`，`channels=["vector","trgm"]`，`matched_chunks=3`，`rank_score=0.946`，`vector_score=0.6281`
+- 说明 0.9.3 的 trgm 通道在自然语言多关键词下确实参与召回（不是只对文号生效），符合迁移 24 的设计意图
+
+### 2. 本会话 MCP 客户端异常（已定位，不影响服务）
+
+本轮开工时 `mcp__logbook__*` 工具全部返回 `Transport closed`（容器 11:09 重建过，长连接随之失效）。用同一 JSON-RPC 载荷直连 `ssh ... mcp` 复验：`initialize` / `tools/list` / `record_search` / `record_upsert` 全部正常，服务端 `0.9.3`。
+
+结论与处置：客户端长连接失效属已知形态（AGENTS.md 事故档案第 3、4 条同源），本次全程改用 `ssh nas mcp` 短连接完成 MCP 侧读写，重开会话即恢复。写台账路径、参数契约、返回结构均与客户端调用一致。
+
+### 3. 本轮写入的检查点
+
+| 检查点 | id | 说明 |
+|---|---:|---|
+| `CHK-20261204-0.9.3-CLOSE` | 26421 | 本次全量状态保存；四通道检索、doctor、金标、9 工具、两容器内存与数据体量均记入 payload |
+
+### 4. 未决事项（与第十五节一致，无新增阻塞）
+
+1. 金标 #2/#10/#13 未进前五：26 题全是自然语言整句，不触发 trgm 关键词通道，要提升得做中文切词或近义改写，属独立议题（待批准后再动）。
+2. 近义表达（"小卖部"→"个体工商户"）仍只能靠向量通道兜底。
+3. trigram 索引带来额外写放大，写吞吐未单独压测。
+4. 463 条历史 `sys_task` 缺 `payload.task_id/title`，patch 更新前需先补 payload。
+5. rerank 密钥建议轮换；精排默认关闭，本轮未读取、未回显。
+
+### 5. 交接口径
+
+单用户 / 极简 / 高可靠三个目标当前均成立且有实测支撑：9 工具、迁移 24、两容器 restarts=0、doctor 全绿、金标 0.8846、门禁 6/6。生产可用，可直接交付使用；后续任何检索侧优化都不应动摇上述基线。
