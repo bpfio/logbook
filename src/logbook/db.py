@@ -8,7 +8,6 @@
 """
 
 import asyncio
-import hashlib
 import logging
 import os
 import json
@@ -19,7 +18,7 @@ from typing import Any
 import asyncpg
 from .models import (
     Project, slug_to_schema_name,
-    Dataset, DataRecord, DatasetCategory, RecordStatus
+    Dataset, DataRecord
 )
 from .time_sync import get_beijing_now
 
@@ -247,15 +246,10 @@ class Database:
                 else:
                     await spool.close()
 
-    async def reset_data_pool(self):
-        """群组授权变更后重建数据面池: SET ROLE 的成员关系是连接级快照, 必须换新连接生效。"""
-        await self.close()
-
     async def ensure_project(self, project: str):
         """Ensure a project schema once per process and event loop.
 
-        Schema/表 DDL 以系统面 (登录角色) 执行, 普通账户角色无建表权;
-        建成后若 ACL 已引导, 为未挂组的 legacy 项目补公共只读读写授权。
+        Schema/表 DDL 以系统面 (登录身份) 执行。
         """
         await self.connect()
         if project in self._project_ready:

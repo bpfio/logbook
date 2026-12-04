@@ -27,8 +27,8 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer
 
 from .models import (
-    Project, slug_to_schema_name,
-    Dataset, DataRecord, DatasetCategory, RecordStatus,
+    slug_to_schema_name,
+    Dataset, DataRecord,
 )
 from .sanitizer import sanitize_text
 from .time_sync import get_beijing_now, format_beijing
