@@ -347,7 +347,7 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 | 代码 | 本地 HEAD = `origin/main`（`bpfio/logbook` main），工作区 clean |
 | 生产 | `logbook-app: logbook:0.9.3`、`logbook-postgres: pgvector/pgvector:pg18`；均 Up，restarts=0 |
 | 迁移 | 01–24（24 = `24_trgm_keyword_index.sql`） |
-| 数据 | `shared.records` 23,511 行（含本轮两条检查点记录）；库总 577MB |
+| 数据 | `shared.records` 23,511 行（截止写入本节时；每写一条检查点记录会 +1，属正常）；库总 577MB |
 | 索引 | `idx_records_tsv` 131MB、`idx_records_vector_hnsw` 85MB、`idx_records_text_trgm` 95MB、`idx_records_doc_pattern` 1.6MB |
 | 内存限额 | app 512M（实测 92.7MiB）、postgres 256M（实测 84–156MiB，随查询波动） |
 | 工具面 | MCP 9 个工具（`logbook-mcp-server 0.9.3`） |
@@ -387,3 +387,11 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 
 - 备份/回滚：`backups/logbook_pre_0.9.3_20261204_1104.dump`(83MB)、`compose.yaml.bak_093`、保留 `logbook:0.9.2` 镜像
 - MCP 长连接：容器重建后客户端会 `Transport closed`，重开会话即恢复；服务端可用 `ssh nas mcp` 直连自检
+
+### 5. 本轮检查点
+
+| 检查点 | id | 说明 |
+|---|---:|---|
+| `CHK-20261204-FINAL-USABLE` | 26418 | 0.9.2 收尾可用性确认 |
+| `CHK-20261204-0.9.3` | 26419 | 0.9.3 上线闭环 |
+| `CHK-20261204-SESSION-END` | 26420 | 本次会话总收尾（0.9.3 定版） |
