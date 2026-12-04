@@ -496,3 +496,33 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 代码、测试、门禁、文档均已完成，版本号已升至 `0.9.4`；**生产仍为 `logbook:0.9.3`，未部署**。部署属写入生产，待明确批准后执行：构建 `logbook:0.9.4` → 备份 → 切镜像 → down/up → `doctor` + `check_search_plan` + 金标（阈值 `--min-recall 0.90 --min-mrr 0.68`）三重验收。
 
 回滚：镜像切回 `logbook:0.9.3` 即可，无迁移变更，无数据结构改动。
+
+## 十八、0.9.4 生产部署与验收（2026-12-04 12:39）
+
+### 1. 部署动作
+
+| 步骤 | 结果 |
+|---|---|
+| 构建 | 本地 `docker build -t logbook:0.9.4 .` 成功（344MB，与 0.9.3 同尺寸）；镜像内断言 `logbook.__version__=0.9.4`、`law_name_variants("税收征管法…") == ["税收征收管理法"]`、`HYBRID_TITLE_WEIGHT=2.5` |
+| 载入 | `docker save logbook:0.9.4 \| ssh nas docker load` → `Loaded image: logbook:0.9.4` |
+| 备份 | `backups/logbook_pre_0.9.4_20261204_1238.dump`，83MB，`PGDMP` 头校验通过 |
+| Compose | `compose.yaml.bak_094` 备份；`image: logbook:0.9.3` → `logbook:0.9.4` |
+| 重建 | `docker compose down && up -d`（双容器同时重建，netns 对齐）；启动日志 `Database migrations ready: adopted=[] applied=[]` → `Logbook Server Ready` |
+
+### 2. 验收（四项全过）
+
+| 项 | 实测 |
+|---|---|
+| 容器 | `logbook-app` = `logbook:0.9.4` Up，`logbook-postgres` Up，两者 `RestartCount=0`；内存 app 89.53MiB/512M、postgres 169.2MiB/256M |
+| doctor | 全绿：时钟 +0.018s、PG 18.6 + pgvector、单用户 RLS 关闭、伪向量闸门关闭、`idx_records_tsv` 命中 23,516 行、法规向量无缺失、`idx_records_text_trgm` 命中、`spark_maas` 768 维 510ms |
+| 检索计划 | `check_search_plan.py --min-rows 5000` → `rls=False records=23516 matched=108 gin_index=yes docno_index=yes trgm_index=yes`，`PASS`，rc=0 |
+| 金标 | 26 题 `recall@5=0.9231`、`MRR@5=0.6949`（阈值 `--min-recall 0.90 --min-mrr 0.68` 通过）；失败仅 #2（第 23）与 #10（未进池），与 0.9.4 开发环境完全一致 |
+| MCP | `serverInfo.version = 0.9.4`；`record_search("税收征管法对滞纳金怎么规定")` → `search_mode=hybrid_rrf`、`channels=[title, vector]` |
+
+### 3. 回滚路径
+
+`sed -i "s#image: logbook:0.9.4#image: logbook:0.9.3#" compose.yaml` + `down/up`。0.9.4 无迁移、无表结构变更、无内存限额调整，回滚不需要任何数据动作；`backups/logbook_pre_0.9.4_20261204_1238.dump` 仅作兜底。
+
+### 4. 当前状态一句话
+
+生产 = `logbook:0.9.4`，迁移 24，9 工具，两容器 restarts=0，doctor 全绿，检索计划三索引全 yes，金标 0.9231/0.6949。这是本项目目前最好的线上状态。

@@ -16,6 +16,14 @@
 > ```
 > 验收追加：`doctor` 必须出现"中文关键词索引: idx_records_text_trgm 命中"；`check_search_plan.py` 必须输出 `trgm_index=yes`。
 > 回滚 0.9.3：改回 0.9.2 镜像与 128M 限额并 `down/up`；迁移 24 只新增扩展与索引，不需要反向迁移（如需彻底清理：`DROP INDEX shared.idx_records_text_trgm;`）。
+> 0.9.4 增量（同日已部署，DEV-2026-12-04-17）：**无新迁移**、无数据结构变更、无内存/限额调整。新增检索 `title` 通道（法规简称归一，如 `税收征管法` → `税收征收管理法`，按 `doc_no` 前缀复用迁移 23 的 `text_pattern_ops` 索引，权重 2.5）。切换步骤同 0.9.0：
+> ```bash
+> ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+>   cd /share/CACHEDEV1_DATA/Container/logbook && cp -p compose.yaml compose.yaml.bak_094 && \
+>   sed -i "s#image: logbook:0.9.3#image: logbook:0.9.4#" compose.yaml && docker compose down && docker compose up -d'
+> ```
+> 验收追加：金标阈值抬到 `--min-recall 0.90 --min-mrr 0.68`（期望 0.9231 / 0.6949，0.9.3 基线为 0.8846 / 0.6564）；MCP `serverInfo.version` 应为 `0.9.4`。
+> 回滚 0.9.4：只需把镜像改回 `logbook:0.9.3` 并 `down/up`，无迁移、无数据回滚动作。
 
 ## 一、变更与兼容性
 
