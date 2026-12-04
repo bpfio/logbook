@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (96)
+## 一、任务台账 (97)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-STATE-1204E | closed | docs | 收尾验收：0.9.2 生产可用性确认 | 本次提交 | 只读验收，未改生产数据、未重建容器: 容器 `logbook:0.9.2` + `pgvector/pgvector:pg18` Up, RestartCount=0; doctor 全绿 (时钟 +0.002s / PG 18.6+pgvector / 单用户 RLS 关闭 / 伪向量闸门关闭 / tsv 23509 行 / 法规向量无缺失 / spark_maas 768 维 405ms); 金标 26 题 recall@5=0.8846 MRR@5=0.6564 (失败 miss_out_of_pool=1 ranked_low=2); check_search_plan PASS (`records=23509 gin_index=yes docno_index=yes`); docker stats app 92.95/512MiB、pg 113.2/128MiB; MCP 直连 `ssh nas mcp` 返回 9 工具; 实测检索 A 文号 `财税〔2019〕13号` channels=[exact,fulltext,vector] 第 1 名 score 1.0, 检索 B `小微企业 增值税 免税 月销售额10万` 走 semantic_vector 真向量 Top3 合理; 已知不阻塞: 中文多关键词仍需 pg_trgm、MCP 冷连接墙钟 4s 级、pg 内存 88%; 会话状态记 `docs/session_state_2026-12-04.md` 第十三节; 检查点 `CHK-20261204-FINAL-USABLE` (DEV-2026-12-04-12) |
 | L-STATE-1204D | closed | docs | 会话状态总归档（0.9.2 收口） | 本次提交 | `docs/session_state_2026-12-04.md` 第十二节: 0.9.2 权威状态 (迁移 23 / 工具 9 / restarts=0 / mem 89.28MiB)、26 题金标 0.8846/0.6564、三项遗留处理与证据、三条未决、备份与回滚、恢复入口; 提交链 `05f23cf → 2eb3307 → bc7bc43 → d0e7821`; 生产检查点 `CHK-20261204-0.9.2-FINAL` 已写入 session_checkpoint; 本地 HEAD = origin/main, 工作区 clean (DEV-2026-12-04-11) |
 | L-WRITE-VALID-RECENCY | closed | fix | 0.9.2：写入契约校验全路径 + 时效意图加权 + 向量补齐工具 | 本次提交 | ①F-SCHEMA-GAP: `db.upsert_record` 的新增/全量覆盖/patch 三条路径统一调用 `validate_payload_schema`（此前仅 patch 分支）; 生产存量预检: `tax_regulation_article` 额外字段 0 条, 其余数据集无 additionalProperties:false 约束; 夹具按 schema 补齐必填字段 (sys_task/sys_devlog/sys_finding/sys_waiting); ②F-GOLD-RECENCY: 金标 20→26 条（新增 6 条时效意图用例）, 新增 `doc_year` + `recency_factor`（查询含 最新/现行/现在/目前/当前/今年/新规 时, 近 3 年线性加成, `LOGBOOK_RECENCY_BOOST` 默认 0.03, 仅法规数据集）; 生产只读实测 recall@5 0.80→0.8846, MRR@5 0.5767→0.6564, #9 由 15→1, 新增 #22/#26 分别 5/3, 原 20 题无一回归; ③F-DATA-NOVEC: 新增 `scripts/backfill_embeddings.py`（只补 embedding IS NULL 且非 cancelled, UPDATE 带 NULL 守卫, 幂等）, doctor 2.8 断言"在库法规缺向量=0"; 单测 3 项 + 集成 1 项, gate 6/6 全绿 (DEV-2026-12-04-10) |
 | L-STATE-1204C | closed | docs | 会话状态总归档（0.9.1 收口） | 本次提交 | `docs/session_state_2026-12-04.md` 第十一节: 当前权威状态 (0.9.1 / 迁移 23 / 工具 9 / restarts=0)、检索计划与金标指标、5 条提交链、4 项未决 (F-DATA-NOVEC / F-GOLD-RECENCY / F-SCHEMA-GAP / RERANK 密钥轮换)、恢复入口与运维命令; 生产检查点 `CHK-20261204-0.9.1` (id 26415) 已写入 session_checkpoint; 记录一条经验: 容器重建后外部 MCP 长连接会 Transport closed, 写台账改用容器内同一代码路径 (DEV-2026-12-04-09) |

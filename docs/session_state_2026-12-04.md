@@ -245,3 +245,38 @@
   - 金标 `docker exec logbook-app python -m logbook.cli eval --project taxbase --dataset tax_regulation_article --aggregate-parent --json`
   - 健康 `docker exec logbook-app python -m logbook.cli doctor`
   - 补向量 `docker exec logbook-app python /app/scripts/backfill_embeddings.py --project taxbase --dataset tax_regulation`
+
+---
+
+## 十三、收尾验收：可用性确认（2026-12-04 10:55）
+
+### 1. 结论
+
+生产可用。写入台账、法规检索、MCP 接入三条主线本轮全部实测通过；本轮只做只读检查，未改任何生产数据、未重建容器。
+
+### 2. 实测证据
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 容器 | `docker ps` | `logbook:0.9.2` Up + `pgvector/pgvector:pg18` Up；`RestartCount=0`（StartedAt 2026-12-04T02:44:33Z） |
+| 健康 | `cli doctor` | 全绿：时钟漂移 +0.002s、PG 18.6 + pgvector、单用户 RLS 关闭、伪向量闸门关闭、`idx_records_tsv` 23509 行、法规向量无缺失、`spark_maas` 768 维 405ms |
+| 金标 | `cli eval`（26 题，hybrid，aggregate-parent） | `recall@5=0.8846`、`MRR@5=0.6564`；失败分布 `miss_out_of_pool=1 / ranked_low=2` |
+| 检索计划 | `check_search_plan.py --min-rows 5000` | `rls=False records=23509 gin_index=yes docno_index=yes` → PASS |
+| 内存 | `docker stats` | app 92.95MiB/512MiB；postgres 113.2MiB/128MiB（约 88%，restarts=0） |
+| MCP 工具面 | `ssh nas mcp` 握手 | `logbook-mcp-server` 0.9.2，9 工具（brief/query/upsert/bulk/stats/search/project/dataset/export） |
+| MCP 检索 A（文号） | `record_search` = `财税〔2019〕13号` | `hybrid_rrf`，channels=`[exact, fulltext, vector]`，第 1 名精确命中 score `1.0` |
+| MCP 检索 B（自然语言） | `record_search` = `小微企业 增值税 免税 月销售额10万` | `semantic_vector`（`spark_maas` 真向量），Top3 = 财税〔2014〕71号 / 小微企业税费优惠政策指引2.0 / 财税〔2013〕52号 |
+
+### 3. 三个已知但不阻塞的表现
+
+1. **中文多关键词仍靠向量兜底**：检索 B 的 `channels` 仅 `[vector]`，全文通道命中 0（`simple` 分词不切中文）。语义检索有效，但"关键词 AND"式召回需 `pg_trgm`（库内已装 1.6）模糊匹配才能补，属后续可选项。
+2. **MCP 端到端时延口径**：本轮单次 4.0–4.3s 是"新建 ssh 连接 + 握手 + 查询"的墙钟，服务端自身耗时见 eval 明细（300–500ms 级）。
+3. **postgres 内存接近上限**：113.2/128MiB 属 shared buffers + page cache 常态占用，`RestartCount=0`；若要留余量，把 postgres 限额提到 192M 即可，无需改代码。
+
+### 4. 一条运维经验（复现确认）
+
+容器重建后本机 MCP 长连接会 `Transport closed`，属已知现象；服务端本身正常，`ssh -F ~/.ssh/config sysadmin@<nas> mcp` 直连立刻可用（本轮即以此验证 9 工具与两次检索）。恢复 agent 会话即可重连客户端。
+
+### 5. 检查点
+
+收尾检查点 `CHK-20261204-FINAL-USABLE` 已写入 `session_checkpoint`，id **26418**（`logbook` 项目，`status=recorded`，`commit_head=133015a`）。
