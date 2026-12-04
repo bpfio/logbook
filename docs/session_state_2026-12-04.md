@@ -197,3 +197,34 @@
 
 外部 MCP 长连接在容器重建后会 `Transport closed`，属预期；写台账改用容器内同一代码路径
 （`DataRecord` + `fact_engine.validate_payload_schema` + `db.upsert_record`），无需重启服务。
+
+---
+
+## 十二、0.9.2 上线：三项遗留收口（2026-12-04 10:45）
+
+### 1. 当前权威状态
+
+| 项 | 状态 |
+|---|---|
+| 代码 | `0.9.2`；本地 HEAD = `origin/main` = `2eb3307`；工具 9 个；迁移 01–23（无新迁移） |
+| 生产 | `logbook:0.9.2` + `pgvector/pgvector:pg18`；`schema_migrations=23`；restarts=0；内存 89.28MiB/512MiB |
+| 检索计划 | `rls=False records=23507 probe=taxbase matched=108 gin_index=yes docno_index=yes` → PASS |
+| 金标 | recall@5 = **0.8846**，MRR@5 = **0.6564**（26 题，0.9.1 为 0.80/0.5767） |
+| doctor | 全绿；新增"法规向量完整性: 无缺失" |
+| 备份 | `logbook_pre_0.9.2_20261204_1040.dump`（83MB，PGDMP 头已校验） |
+| 回滚 | `compose.yaml.bak_092` + 保留 `logbook:0.9.1` 镜像 |
+| 台账检查点 | `CHK-20261204-0.9.2`，id **26416** |
+
+### 2. 三项遗留的处理
+
+| 发现 | 处理 | 证据 |
+|---|---|---|
+| F-SCHEMA-GAP | `db.upsert_record` 新增/全量覆盖/patch 三路径统一 `validate_payload_schema` | 生产预检：article 16330 行额外字段 0；新增集成用例拦截非法字段；gate 全绿 |
+| F-GOLD-RECENCY | 金标扩到 26 条（+6 条时效意图）；`doc_year` + `recency_factor`，仅时效词触发，近 3 年线性加成（默认 0.03） | 生产实测 #9 15→1、#22→5、#26→3；原 20 题排名零变化 |
+| F-DATA-NOVEC | 新增 `scripts/backfill_embeddings.py`（NULL 守卫、幂等）；doctor 断言防复发 | 生产补齐 id=9904（768 维，1572ms）；doctor 显示无缺失 |
+
+### 3. 未决事项（不阻塞）
+
+1. 金标 #2（小微企业免征额）、#10（口语化小卖部）、#13（滞纳金）仍未进前五——0.9.1 基线同样失败，属检索质量议题，非本批回归；若要提升需补中文切词/近义改写，不在 0.9.2 范围。
+2. 463/493 条历史 `sys_task` 行缺 `payload.task_id/title`；patch 更新会被契约拦截，需先补 payload（生产历史数据，未动）。
+3. rerank 密钥仍建议轮换（本批次未读取、未回显）。
