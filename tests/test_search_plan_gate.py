@@ -33,10 +33,14 @@ GIN_PLAN = """Limit
 SEQ_PLAN = """Limit
   ->  Seq Scan on records"""
 
+DOCNO_PLAN = """Limit
+  ->  Index Scan using idx_records_doc_pattern on records"""
+
 
 def _evaluate(**overrides):
     base = dict(
         plan=GIN_PLAN,
+        docno_plan=DOCNO_PLAN,
         total_rows=6000,
         min_rows=5000,
         rls_on=False,
@@ -72,3 +76,8 @@ def test_rls_enabled_fails():
 
 def test_role_downgrade_fails():
     assert any("lb_u_" in f for f in _evaluate(current_user="lb_u_agy"))
+
+
+def test_docno_prefix_without_index_fails():
+    failures = _evaluate(docno_plan=SEQ_PLAN)
+    assert any("idx_records_doc_pattern" in f for f in failures)

@@ -68,6 +68,16 @@ def doc_number_variants(text: str) -> list[str]:
     return variants
 
 
+def _like_prefix_pattern(prefix: str) -> str:
+    """把文号前缀转成 LIKE 模式 (转义 % / _ / \\, 追加 '#%')。
+
+    片段号形如 "父单号#A001"; 用常量 LIKE 模式而不是相关子查询 starts_with,
+    规划器才能对 (project_id, doc_no text_pattern_ops) 索引做 BitmapOr。
+    """
+    escaped = prefix.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+    return escaped + "#%"
+
+
 def keyword_tokens(text: str, max_tokens: int = 6) -> list[str]:
     """把"小微企业 增值税 免税"这类空格分隔查询拆成关键词; 整句问法返回空。
 
@@ -1538,6 +1548,13 @@ class Database:
                 conditions = list(base_conditions)
                 params.append(docno_variants)
                 vis_idx = len(params)
+                # 前缀条件必须写成常量 LIKE 模式: 旧写法把 starts_with 放进相关子查询,
+                # 每行执行一次, 生产 23,506 行实测 Seq Scan 733ms (SubPlan rows=16330)。
+                like_clauses: list[str] = []
+                for variant in docno_variants:
+                    params.append(_like_prefix_pattern(variant))
+                    like_clauses.append(f"doc_no LIKE ${len(params)}")
+                prefix_clause = " OR ".join(like_clauses) or "FALSE"
                 params.append(pool)
                 lim_idx = len(params)
                 # 主路径只走 doc_no (btree): 片段号形如 "父单号#A001", 等值/前缀即可命中。
@@ -1551,10 +1568,7 @@ class Database:
                     WHERE {' AND '.join(conditions)}
                       AND (
                         doc_no = ANY(${vis_idx}::text[])
-                        OR EXISTS (
-                            SELECT 1 FROM unnest(${vis_idx}::text[]) AS v(prefix)
-                            WHERE starts_with(doc_no, v.prefix || '#')
-                        )
+                        OR {prefix_clause}
                       )
                     ORDER BY length(doc_no) ASC, id ASC
                     LIMIT ${lim_idx};

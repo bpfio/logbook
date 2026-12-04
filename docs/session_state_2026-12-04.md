@@ -130,3 +130,20 @@
 2. **探针选词会左右结论**：只读探针若拿整行 1,961 字符 tsv 当查询词，规划器改走 Seq Scan，生产误报 `gin_index=no`；改为"短词元（长度 2–12、纯字母/汉字/数字、命中 1–200）"后稳定命中 GIN。符号词元（如 `-1`）同样会误导，已过滤。
 
 回滚路径：`compose.yaml.bak_090` + 0.8.8 镜像仍在 NAS；RLS 可按迁移 21 内注释重新 ENABLE。
+
+---
+
+## 十、0.9.1 增量（2026-12-04 10:15）
+
+针对 0.9.0 验收时记下的两个尾巴（DEV-2026-12-04-08）：
+
+| 项 | 处理 | 实测 |
+|---|---|---|
+| 文号查询 830ms | 相关子查询 `starts_with` 改常量 `LIKE`；迁移 23 新增 `idx_records_doc_pattern (project_id, doc_no text_pattern_ops)` | 本地 2 万行 `BitmapOr` / 单查询 0.16ms；生产热态 **830ms → 17ms**，未缓存文号首调 1.42s（含 430ms 嵌入） |
+| doctor 常亮黄灯 | 探针在容器内没有 docker CLI，属结构性假告警；改为 `shutil.which('docker')` 判定 | 输出变为 `· 容器内存: 跳过 (容器内无 docker CLI, 请在宿主执行 docker stats)` |
+
+门禁新增第 5 条断言：文号前缀必须命中 `idx_records_doc_pattern`；seeded 输出 `gin_index=yes docno_index=yes`。
+
+生产验收：`schema_migrations=23`、索引存在、`check_search_plan` → `docno_index=yes`、金标 `recall@5=0.80 / mrr@5=0.5767` 不变、doctor 无黄灯。备份 `backups/logbook_pre_0.9.1_20261204_1011.dump`（83MB，PGDMP）。
+
+回滚：`compose.yaml.bak_091` + `logbook:0.9.0` 镜像；迁移 23 只是新增索引，`DROP INDEX shared.idx_records_doc_pattern` 即可完全回退。

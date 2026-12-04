@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """检索计划基线检查 (0.9.0 单用户模式)。
 
-断言四件事:
+断言五件事:
 1. shared.records 的行级安全已关闭 (单用户前提);
 2. 数据面不降权 (current_user 是登录属主, 不是 lb_u_*);
 3. 数据量足够 (>= min_rows)——不足直接失败, 不允许用 SKIP 伪装通过;
-4. 与 db.search_records 全文通道同形的查询必须命中 idx_records_tsv 且确有命中。
+4. 与 db.search_records 全文通道同形的查询必须命中 idx_records_tsv 且确有命中;
+5. 文号前缀查询 (doc_no LIKE '父单号#%') 必须命中 idx_records_doc_pattern。
 
 历史坑位 (DEV-2026-12-04-04): 旧探针用 `doc_no` 当查询词, simple 分词把
 PLANPROBE-1 拆成 'planprobe' & '-1', 规划器改走 Seq Scan; 同时空库直接 SKIP,
@@ -60,6 +61,17 @@ WHERE project_id = $1
   AND tsv_content @@ plainto_tsquery('simple', $3)
 """
 
+# 文号前缀: 与 db._search_fused 的精确通道同形 (常量 LIKE 模式)。
+DOCNO_PLAN_SQL = """
+EXPLAIN (ANALYZE, COSTS OFF)
+SELECT id, doc_no FROM shared.records
+WHERE project_id = $1
+  AND status <> 'cancelled'
+  AND doc_no LIKE $2
+ORDER BY length(doc_no) ASC, id ASC
+LIMIT 50
+"""
+
 # 只读模式的候选词元: 按主键取少量真实记录 (确定性且不排序全表), 展开其 tsv 词元。
 PROBE_TARGET_SQL = """
 SELECT project_id, dataset_code, tsvector_to_array(tsv_content) AS lexemes
@@ -70,6 +82,19 @@ ORDER BY id
 LIMIT 40
 """
 
+# 只读模式的文号前缀来源: 优先带 '#' 的切片号, 否则取任意单号的前 8 位。
+DOCNO_TARGET_SQL = """
+SELECT project_id, doc_no FROM shared.records
+WHERE status <> 'cancelled' AND doc_no LIKE '%#%'
+ORDER BY id LIMIT 1
+"""
+DOCNO_FALLBACK_SQL = """
+SELECT project_id, doc_no FROM shared.records
+WHERE status <> 'cancelled' AND doc_no IS NOT NULL
+ORDER BY id LIMIT 1
+"""
+DOCNO_SEED_PREFIX = "PLANDOC#"
+
 MAX_PROBE_MATCH = 200  # 探针词元命中行数上限: 太多会让规划器认为索引不划算
 MAX_PROBE_CANDIDATES = 20
 
@@ -77,6 +102,7 @@ MAX_PROBE_CANDIDATES = 20
 def evaluate(
     *,
     plan: str,
+    docno_plan: str,
     total_rows: int,
     min_rows: int,
     rls_on: bool,
@@ -101,6 +127,8 @@ def evaluate(
         failures.append("探针查询零命中: 无法验证索引 (检查探针数据与查询词)")
     elif "idx_records_tsv" not in plan:
         failures.append(f"数据量 {total_rows} >= {min_rows} 但未命中 idx_records_tsv")
+    if "idx_records_doc_pattern" not in docno_plan:
+        failures.append("文号前缀查询未命中 idx_records_doc_pattern (前缀会退化为全表扫描)")
     return failures
 
 
@@ -133,6 +161,18 @@ async def _seed(conn: Any, rows: int) -> None:
         PROBE_PROJECT,
         PROBE_DATASET,
         rows,
+    )
+    # 切片号形态 (父单号#A001): 用于验证文号前缀索引
+    await conn.execute(
+        """
+        INSERT INTO shared.records
+            (project_id, dataset_code, doc_no, entity_name, event_date, payload)
+        SELECT $1, $2, 'PLANDOC#A' || lpad(g::text, 3, '0'), '计划探针',
+               DATE '2018-01-01', jsonb_build_object('text', '文号前缀探针')
+        FROM generate_series(1, 5) AS g
+        """,
+        PROBE_PROJECT,
+        PROBE_DATASET,
     )
     await conn.execute("ANALYZE shared.records")
 
@@ -178,6 +218,20 @@ async def _readonly_target(conn: Any) -> tuple[str, str, str, int] | None:
     return fallback
 
 
+async def _docno_target(conn: Any) -> tuple[str, str] | None:
+    """只读模式的文号前缀探针: 优先真实切片号, 否则取单号前 8 位。"""
+    row = await conn.fetchrow(DOCNO_TARGET_SQL)
+    if row:
+        return row["project_id"], row["doc_no"].split("#", 1)[0] + "#%"
+    row = await conn.fetchrow(DOCNO_FALLBACK_SQL)
+    if not row:
+        return None
+    prefix = (row["doc_no"] or "")[:8]
+    if len(prefix) < 2:
+        return None
+    return row["project_id"], prefix + "%"
+
+
 async def _run(min_rows: int, seed: bool) -> int:
     seed_rows = SEED_ROWS
     seeded = False
@@ -204,6 +258,7 @@ async def _run(min_rows: int, seed: bool) -> int:
             total_rows = int(await conn.fetchval("SELECT count(*) FROM shared.records;") or 0)
             if seeded:
                 probe_project, probe_dataset, probe_term = PROBE_PROJECT, PROBE_DATASET, PROBE_TERM
+                docno_target: tuple[str, str] | None = (PROBE_PROJECT, DOCNO_SEED_PREFIX + "%")
             else:
                 target = await _readonly_target(conn)
                 if target is None:
@@ -214,6 +269,7 @@ async def _run(min_rows: int, seed: bool) -> int:
                     )
                     return 1
                 probe_project, probe_dataset, probe_term, matched = target
+                docno_target = await _docno_target(conn)
             if seeded:
                 matched = int(
                     await conn.fetchval(
@@ -227,6 +283,12 @@ async def _run(min_rows: int, seed: bool) -> int:
                     FULLTEXT_PLAN_SQL, probe_term, probe_project, probe_dataset
                 )
             )
+            docno_plan = ""
+            if docno_target:
+                docno_plan = "\n".join(
+                    row[0]
+                    for row in await conn.fetch(DOCNO_PLAN_SQL, docno_target[0], docno_target[1])
+                )
     finally:
         if seeded:
             try:
@@ -237,15 +299,18 @@ async def _run(min_rows: int, seed: bool) -> int:
         await db.close()
 
     uses_gin = "idx_records_tsv" in plan
+    uses_docno_index = "idx_records_doc_pattern" in docno_plan
     print(
         f"rls={rls_on} current_user={current_user} records={total_rows} "
         f"seeded={seed_rows if seeded else 0} probe={probe_project} "
         f"term_len={len(probe_term)} matched={matched} "
-        f"gin_index={'yes' if uses_gin else 'no'}"
+        f"gin_index={'yes' if uses_gin else 'no'} "
+        f"docno_index={'yes' if uses_docno_index else 'no'}"
     )
 
     failures = evaluate(
         plan=plan,
+        docno_plan=docno_plan,
         total_rows=total_rows,
         min_rows=min_rows,
         rls_on=bool(rls_on),

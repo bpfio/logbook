@@ -14,6 +14,7 @@ import sys
 import os
 import asyncio
 import time
+import shutil
 import click
 from rich.console import Console
 from rich.table import Table
@@ -221,12 +222,18 @@ def doctor():
         except Exception as e:
             console.print(f" [red]✘[/red] 向量嵌入探针异常: {e}")
 
-        # 4. 内存开销核验 (通过 docker 检查)
-        res = os.popen("docker stats logbook-postgres --no-stream --format '{{.MemUsage}}' 2>/dev/null").read().strip()
-        if res:
-            console.print(f" [green]✔[/green] 容器物理内存开销: [bold green]{res}[/bold green] (远低于 80MB 限制)")
+        # 4. 内存开销核验: doctor 运行在 logbook-app 容器内, 容器里没有 docker CLI,
+        #    这个探针只在宿主直接执行时有效; 容器内明确标注"跳过", 不再报永远亮着的黄灯。
+        if shutil.which("docker"):
+            res = os.popen("docker stats logbook-postgres --no-stream --format '{{.MemUsage}}' 2>/dev/null").read().strip()
+            if res:
+                console.print(f" [green]✔[/green] 容器物理内存开销: [bold green]{res}[/bold green]")
+            else:
+                console.print(" [dim]·[/dim] 容器内存: 未取到 docker stats 输出 (可用 docker ps 复核)")
         else:
-            console.print(" [yellow]![/yellow] 未检测到 logbook-postgres 容器内存输出")
+            console.print(
+                " [dim]·[/dim] 容器内存: 跳过 (容器内无 docker CLI, 请在宿主执行 docker stats)"
+            )
 
     run_async(_doctor())
 
