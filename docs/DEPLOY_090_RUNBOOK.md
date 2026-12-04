@@ -5,6 +5,8 @@
 > 变更：迁移 20（可见性短路）+ 21（关闭 RLS）+ 22（legacy 表归档）；工具面 14 → 9。
 > 状态：**2026-12-04 已部署并验收通过**（DEV-2026-12-04-07；备份 `logbook_pre_0.9.0_20261204_0947.dump`）。
 > 0.9.1 增量（同日已部署，DEV-2026-12-04-08）：迁移 23 `idx_records_doc_pattern` 文号前缀索引 + doctor 内存探针假告警修正；无数据变更。
+> 0.9.2 增量（同日已部署，DEV-2026-12-04-10）：无新迁移；写入契约全路径校验 + 时效意图加权 + `scripts/backfill_embeddings.py` 向量补齐。上线后执行一次
+> `docker exec logbook-app python /app/scripts/backfill_embeddings.py --project taxbase --dataset tax_regulation`（幂等，只补 `embedding IS NULL` 且非 cancelled）。
 
 ## 一、变更与兼容性
 
