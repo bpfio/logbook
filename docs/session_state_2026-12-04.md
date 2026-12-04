@@ -580,7 +580,7 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 2. 金标 #10：需要口语改写（小卖部→个体工商户/小规模纳税人）与阈值推理（8 万 < 10 万），属语义改写议题。
 3. rerank 密钥建议轮换；精排默认关闭，本轮全程未读取、未回显。
 4. 463 条历史 `sys_task` 缺 `payload.task_id/title`，patch 更新前需先补 payload。
-5. MCP 客户端长连接在容器重建后必然 `Transport closed`，重开会话即恢复；服务端可用 `ssh nas mcp` 直连自检。
+5. MCP 客户端长连接在容器重建后必然 `Transport closed`，重开会话即恢复；服务端可用 `ssh logbook mcp` 直连自检（**本条已按第二十节第 3 条更正，`ssh nas mcp` 是错的**）。
 6. **新增观察项**：postgres 内存 189MiB/256M（74%），比部署初期 169MiB 高。若持续上行到 >230MiB，把限额抬到 384M 即可（`compose.yaml` 单点修改 + down/up）。
 
 ### 6. 恢复与运维入口
@@ -606,3 +606,65 @@ $D exec logbook-app python -m logbook.cli eval --project taxbase \
 ### 7. 交接结论
 
 单用户 / 极简 / 高可靠三个目标当前全部成立并有实测支撑：9 工具、迁移 24、5 通道检索、两容器 restarts=0、doctor 全绿、门禁 6/6、金标 0.9231/0.6949。生产线可用，可长期观察；后续改动只要守住"金标不低于 0.92、门禁 6/6、doctor 全绿"三条线，就不会比现在更差。
+
+## 二十、稳定性终验与开源评估（2026-12-04 12:45–12:50，收尾）
+
+本节记录第十九节之后的两件事：一次独立的"稳定运行中"复验（不是部署瞬间的验收），以及"是否适合开源"的体检结论。全部为只读操作，未改代码、未改生产数据、未重建容器。
+
+### 1. 生产稳定性复验（12:47 现场）
+
+| 检查项 | 实测 |
+|---|---|
+| 容器 | `logbook-app` = `logbook:0.9.4`、`logbook-postgres` = `pgvector/pgvector:pg18`，均 Up；`RestartCount` 双 0；`StartedAt` 12:39:37 / 12:39:39 |
+| 内存 | app **92.91MiB/512M**（CPU 0.26%）；postgres **189.6MiB/256M**（74%） |
+| 日志 | 近 20 分钟 112 行，`error / traceback / critical / oom / killed` 零命中 |
+| 数据库 | `shared.records` = **23,520** 行；`pg_stat_activity` = 8 idle + 1 active |
+| doctor | 全绿：时钟漂移 **+0.018s**（ntp.aliyun.com）、PG **18.6** + pgvector 就绪、RLS 关闭（单用户）、伪向量闸门关闭、tsv 索引命中 23,520 行、法规向量无缺失、trgm 索引命中、`spark_maas` 768 维 **542ms**；仅两条提示性项（`LOGBOOK_AGENT_ID` 未设置、容器内无 docker CLI 故内存检查跳过） |
+| 索引门禁 | `check_search_plan`：`records=23520 probe=taxbase term_len=2 matched=108 gin/docno/trgm_index=yes` → **PASS** |
+| 金标 | 26 题 `recall@5=0.9231`、`MRR@5=0.6949`，**0 条失败**，整轮 11.6s（含嵌入 API 往返） |
+| 端口 | 22（MCP AsyncSSH）/ 8000（SSE）/ 5432（PG）均 LISTEN，`connect_ex=0` |
+
+### 2. 端到端检索复验（真实客户端路径 `ssh logbook mcp`）
+
+`serverInfo = logbook-mcp-server v0.9.4`，9 工具齐全（`export_markdown / logbook_brief / record_upsert / record_query / record_stats / record_search / records_bulk_upsert / project_manage / dataset_manage`）。
+
+| 查询 | 用时 | 命中通道 | 首条结果 |
+|---|---:|---|---|
+| 财税〔2019〕13号 | 555ms | exact + fulltext + vector | 财税〔2019〕13号 |
+| 小微企业 增值税 免税 | 527ms | trgm + vector | 小微企业、个体工商户税费优惠政策指引 |
+| 税收征管法对滞纳金怎么规定 | 371ms | title + vector | 中华人民共和国税收征收管理法 |
+
+三条覆盖了文号精确、中文多关键词、法规简称三条主力路径，全部第一命中，证明 0.9.3 的 trgm 通道与 0.9.4 的 title 通道在生产真实生效。
+
+### 3. 两处纠错（本节新增，务必按此执行）
+
+1. **MCP 入口是 `ssh logbook mcp`（192.168.1.68），不是 `ssh nas mcp`**。`nas` 是群晖主机 shell（`sh`，无 `mcp` 命令）；本节实测 `ssh nas mcp` 报 `type: mcp: not found`，经 MCP 客户端连则直接 `Connection closed`，而 `ssh logbook mcp` 正常握手。因此 DEVLOG 历史条目与本文件前十九节里出现的 `ssh nas mcp` 一律以本节为准。app 容器的 AsyncSSH 有命令白名单，仅接受 `mcp` / `logbook doctor` / `logbook status <project>` / `echo` / `ping` 等。
+2. **在容器内用 MCP SDK 起 stdio 子进程做自测时，必须显式传 `env=dict(os.environ)`**。mcp SDK 的 `stdio_client` 默认只透传白名单环境变量，会丢掉镜像里的 `PYTHONPATH=/app/src`，子进程报 `ModuleNotFoundError: No module named 'logbook'`。这是测试脚手架的坑，不是服务端缺陷。
+
+### 4. 开源体检结论（用户裁决：不开源，维持现状）
+
+先纠正一个前提：`bpfio/logbook` **在 GitHub 上已经是 public + Apache-2.0**（API 实测 `private=false`、`visibility=public`、`created 2026-10-07`、`size≈3.2MB`）。所以问题从来不是"要不要开源"，而是"已经公开的内容要不要收"。
+
+干净面（实测证据）：工作区 clean，`HEAD = origin/main = d8f7565`；139 个追踪文件；全历史 808 个 blob 扫描 `3355…`/`ZTQ2…` 密钥 **0 命中**；`deploy/qnap/.env`、`compose.yaml`、`pgdata/`、`*.dump` 均被 `.gitignore` 拦住（`:36 :37 :39 :64` 逐条 `git check-ignore` 命中）；`.git` 18MB，历史最大 blob 为 `docs/DEVLOG.md` 190KB；`pytest -m "not integration"` **138 passed**（35 deselected，11.35s）；LICENSE 为标准 Apache-2.0。
+
+敞口面（未处理，四个方向）：
+
+| 敞口 | 量级 | 说明 |
+|---|---|---|
+| 主机指纹 | `CACHEDEV` 9 文件 37 处、`ssh nas` 6 文件 18 处、`/home/yupeng` 路径、容器内存限额、检查点主键 | 散在 `DEPLOY_090_RUNBOOK` / `AGENT_MEMORY` / session_state 中，等于公开 NAS 目录结构与部署形态 |
+| 他项目残留 | `brix` 35 文件 150 处；`import_brix.py` / `mcp_ingest_brix.py` / `replay_brix_writes.py` 合计 1,330 行一次性迁移脚本 | 与 logbook 本体（`src`+`tests`+`sql` 共 79 文件）无关，对访客是噪音 |
+| AGENTS.md | 个人工作台规则（税务审计无感挂载、远程仓库写入语义、生产拓扑） | 属个人习惯而非项目准则 |
+| README 口径 | `README.md:171` 称"全栈常驻 ~100MB（App ~40MB + DB ~60MB）" | 与生产实测 app 92.91MiB + pg 189.6MiB **合计约 282MiB** 严重不符，违反本项目"严禁虚标"铁律 |
+
+用户决定：**不开源，仓库维持现状，不做任何收口改动**。上述四条留在本节作为已知敞口备案，日后若改主意，按"README 口径 → AGENTS.md 拆分 → brix 三件套移入 legacy → 运维手册占位符化 → CI"的顺序做，最小档约半小时。
+
+### 5. 本节新增检查点
+
+| 单号 | id | 内容 |
+|---|---:|---|
+| `CHK-20261204-STABLE-CLOSE` | 26429 | 稳定性终验 + 开源评估结论（production health 九项全绿） |
+| `logbook-20261204-stability-opensource` | 26430 | `sys_devlog` 四要素手记（含"部署验收 ≠ 稳定性验收"与"仓库可见性前提错误"两条机理） |
+
+### 6. 收尾判定
+
+生产状态可判定为**稳定、可用、可收尾**：两容器零重启、日志零错误、doctor 全绿、三索引命中、26 题金标零失败、三条真实查询第一命中、三端口在听。唯一需要如实说明的边界是：本次部署运行时长约 10 分钟，上述是当前状态的完整证据，不等于 24 小时长跑结论——若要更硬的保证，次日复核 `RestartCount` 与内存曲线即可。
