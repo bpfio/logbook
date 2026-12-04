@@ -86,3 +86,23 @@
 - 部署：必须 `docker compose down && up -d`，只重启 app 会导致 postgres netns 脱节
 - 回滚：镜像 tag 改回 `0.8.8` 后 down/up；RLS 可按迁移内的注释重新 ENABLE
 - 本地门禁：`bash scripts/gate.sh full`；隔离库 `scripts/test_db.sh start|stop`
+
+---
+
+## 八、独立复验（2026-12-04 第二轮，HEAD `77917a0`）
+
+在干净工作区（`git status` 无改动）从零复跑，不依赖上一轮的结论：
+
+| 复验项 | 实测结果 |
+|---|---|
+| `bash scripts/gate.sh full` | 6/6 全绿，退出码 0（单测 120 + 集成 32 + 重放 23 笔 + brief 263 tok + dedup 2 行） |
+| 空库迁移 | `migrate up` 应用 `01–22` 全部成功，无跳过无报错 |
+| 真实检索执行计划（2 万行探针） | `Bitmap Index Scan on idx_records_tsv`，`actual time=4.8ms`，`shared hit=97` |
+| 工具面 | `@mcp.tool` 9 个；`@mcp.prompt` 4 个；`@mcp.resource` 6 个（交接正文写"资源 3"，实测 6，以代码为准） |
+| 代码规模 | `src/` 7,257 行；`db.py` 1,867；`mcp_server.py` 1,620；`__version__=0.9.0` |
+
+### 复验发现（未修，待裁决）
+
+1. **门禁第 3 步是"虚绿"**：`check_search_plan.py` 在空库上因 `sample` 为空走 `SKIP` 分支，核心断言并不执行（正常 gate 跑完集成测试后数据已清理，正好落在这个分支）；手工灌 2 万行后它又误报 `gin_index=no`——探针把 `doc_no` 当查询词，`plainto_tsquery('simple','PLANPROBE-1')` 被拆成 `'planprobe' & '-1'`，规划器选 `Seq Scan`（34ms/20k 行）。与之对照，`db.search_records` 同形的真实 SQL（project 过滤 + `ts_rank_cd` 排序）明确走 `Bitmap Index Scan on idx_records_tsv`。**结论：检索本身高效，"每次门禁都验证了索引命中"不成立。** 最小修法：探针改用与 `db.search_records` 同形的 SQL，并由脚本自行播种确定性数据；`rows < min_rows` 从 `SKIP` 改为显式失败。
+2. **README 文档漂移**：架构图仍写"双平面隔离 / 多租户数据面 / HNSW 512 维"，与 0.9.0 单用户、`vector(768)` 现状不符（第 103 行已补单用户说明，但图未改）。
+3. **生产形态未变**：仍是 `logbook:0.8.8` / `schema_migrations=19`，本地 0.9.0 未部署。
