@@ -106,3 +106,27 @@
 1. **门禁第 3 步曾是"虚绿"（已修，DEV-2026-12-04-05）**：`check_search_plan.py` 原先在空库上因 `sample` 为空走 `SKIP` 分支，核心断言并不执行（正常 gate 跑完集成测试后数据已清理，正好落在这个分支）；手工灌 2 万行后它又误报 `gin_index=no`——探针把 `doc_no` 当查询词，`plainto_tsquery('simple','PLANPROBE-1')` 被拆成 `'planprobe' & '-1'`，规划器选 `Seq Scan`。修复后：探针 SQL 与 `db._search_fused` 全文通道同形；`--seed` 在隔离库播种 20,000 行（生产 16,330 量级）并在结束时清理、已有 ≥1000 行拒绝播种；只读模式从真实记录取整行词元（`md5(id)` 定序）保证 ≥1 命中；`records < min_rows` 直接失败，不再 SKIP。实测：空库无 seed `rc=1`／seed 20k `gin_index=yes`／生产形态只读 1.35s `gin_index=yes`／已有 2 万行带 `--seed` `rc=2` 拒绝播种；gate 第 3 步现输出 `records=20035 seeded=20000 matched=10 gin_index=yes`。
 2. **README 文档漂移**：架构图仍写"双平面隔离 / 多租户数据面 / HNSW 512 维"，与 0.9.0 单用户、`vector(768)` 现状不符（第 103 行已补单用户说明，但图未改）。
 3. **生产形态未变**：仍是 `logbook:0.8.8` / `schema_migrations=19`，本地 0.9.0 未部署。
+
+---
+
+## 九、生产部署结果（2026-12-04 10:00 前后）
+
+`logbook:0.9.0` 已上生产并通过全部验收（DEV-2026-12-04-07）：
+
+| 验收项 | 实测 |
+|---|---|
+| 备份 | `backups/logbook_pre_0.9.0_20261204_0947.dump`，83MB，PGDMP 头校验通过 |
+| 迁移 | 启动日志 `applied=['20_freeze_acl_mode.sql','21_single_user_mode.sql','22_archive_legacy.sql']`，`schema_migrations=22` |
+| 工具面 | 9 个（`record_upsert/records_bulk_upsert/record_query/record_search/record_stats/project_manage/dataset_manage/logbook_brief/export_markdown`） |
+| 归档 | `leftover=0`，`archived=109`；父法规 `tax_regulation=5057` 未变 |
+| 检索计划 | `rls=False current_user=postgres records=23506 probe=taxbase matched=108 gin_index=yes` |
+| doctor | 时钟 / PG 连接 / RLS 已关 / 身份归属 / 伪向量闸门 / 全文索引 全绿（仅"postgres 容器内存输出"探测告警，属 NAS 共享 netns 限制） |
+| 金标 | `recall@5=0.80`，`mrr@5=0.5767`，与部署前基线一致 |
+| 延迟 | 中文关键词「契税」热 p95=21ms；文号「财税〔2019〕13号」热 830ms、冷 1.8–2.2s |
+
+### 部署期间的两个新发现
+
+1. **迁移后缺统计信息**：`shared.records` 的 `last_analyze` 为空，同一「契税」查询冷态 765ms（堆读 48 块）；`ANALYZE` 后 1.0–1.7ms。已写入部署手册第 4 步，`restore_drill.sh` 早有同类处置。
+2. **探针选词会左右结论**：只读探针若拿整行 1,961 字符 tsv 当查询词，规划器改走 Seq Scan，生产误报 `gin_index=no`；改为"短词元（长度 2–12、纯字母/汉字/数字、命中 1–200）"后稳定命中 GIN。符号词元（如 `-1`）同样会误导，已过滤。
+
+回滚路径：`compose.yaml.bak_090` + 0.8.8 镜像仍在 NAS；RLS 可按迁移 21 内注释重新 ENABLE。

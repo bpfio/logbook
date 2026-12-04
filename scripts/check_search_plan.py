@@ -12,8 +12,8 @@ PLANPROBE-1 拆成 'planprobe' & '-1', 规划器改走 Seq Scan; 同时空库直
 于是正常门禁里这条断言从未真正执行。
 
 --seed 仅供隔离测试库: 表内已有 >= 1000 行时拒绝播种, 防止在生产库写入探针数据。
-播种数据在检查结束后清理。不加 --seed 时为只读模式: 从真实记录中确定性地取一行,
-用该行 tsv 的全部词元做查询 (全词元 AND, 选择度极高), 因此生产库也能直接跑。
+播种数据在检查结束后清理。不加 --seed 时为只读模式: 从真实记录里挑一个短词元
+(命中数 1..200), 用真实检索同形的 SQL 看计划, 因此生产库也能直接跑。
 
 用法:
   DATABASE_URL=... python scripts/check_search_plan.py [--min-rows 5000] [--seed]
@@ -60,16 +60,18 @@ WHERE project_id = $1
   AND tsv_content @@ plainto_tsquery('simple', $3)
 """
 
-# 只读模式的探针目标: 按 md5(id) 排序取固定一行 (确定性), 用整行词元作查询。
+# 只读模式的候选词元: 按主键取少量真实记录 (确定性且不排序全表), 展开其 tsv 词元。
 PROBE_TARGET_SQL = """
-SELECT project_id, dataset_code,
-       array_to_string(tsvector_to_array(tsv_content), ' ') AS query_text
+SELECT project_id, dataset_code, tsvector_to_array(tsv_content) AS lexemes
 FROM shared.records
 WHERE tsv_content IS NOT NULL
   AND status <> 'cancelled'
-ORDER BY md5(id::text)
-LIMIT 1
+ORDER BY id
+LIMIT 40
 """
+
+MAX_PROBE_MATCH = 200  # 探针词元命中行数上限: 太多会让规划器认为索引不划算
+MAX_PROBE_CANDIDATES = 20
 
 
 def evaluate(
@@ -142,11 +144,38 @@ async def _cleanup(conn: Any) -> None:
     await conn.execute("ANALYZE shared.records")
 
 
-async def _readonly_target(conn: Any) -> tuple[str, str, str] | None:
-    row = await conn.fetchrow(PROBE_TARGET_SQL)
-    if not row or not (row["query_text"] or "").strip():
+def _is_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+async def _readonly_target(conn: Any) -> tuple[str, str, str, int] | None:
+    """挑一个短词元作探针: 优先中文、长度 2..12、命中行数 1..200。
+
+    不能拿整行 tsv 当查询词: 上千字符的多词 AND 会让规划器改走 Seq Scan,
+    在生产上会误报"索引未命中"(实测 1,961 字符探针即如此)。
+    """
+    rows = await conn.fetch(PROBE_TARGET_SQL)
+    candidates: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        for lexeme in row["lexemes"] or []:
+            # 只要纯词元 (CJK/字母/数字): 形如 "-1" 的符号词元会被 plainto_tsquery
+            # 当成独立 lexeme, 规划器在 2 万行实测选 Seq Scan, 属于无效探针。
+            if not (2 <= len(lexeme) <= 12) or not lexeme.isalnum() or lexeme in seen:
+                continue
+            seen.add(lexeme)
+            candidates.append((row["project_id"], row["dataset_code"], lexeme))
+    if not candidates:
         return None
-    return row["project_id"], row["dataset_code"], row["query_text"]
+    candidates.sort(key=lambda c: (0 if _is_cjk(c[2]) else 1, len(c[2])))
+    fallback: tuple[str, str, str, int] | None = None
+    for project_id, dataset_code, term in candidates[:MAX_PROBE_CANDIDATES]:
+        matched = int(await conn.fetchval(COUNT_MATCHED_SQL, project_id, dataset_code, term) or 0)
+        if 1 <= matched <= MAX_PROBE_MATCH:
+            return project_id, dataset_code, term, matched
+        if matched > 0 and fallback is None:
+            fallback = (project_id, dataset_code, term, matched)
+    return fallback
 
 
 async def _run(min_rows: int, seed: bool) -> int:
@@ -184,10 +213,14 @@ async def _run(min_rows: int, seed: bool) -> int:
                         file=sys.stderr,
                     )
                     return 1
-                probe_project, probe_dataset, probe_term = target
-            matched = int(
-                await conn.fetchval(COUNT_MATCHED_SQL, probe_project, probe_dataset, probe_term) or 0
-            )
+                probe_project, probe_dataset, probe_term, matched = target
+            if seeded:
+                matched = int(
+                    await conn.fetchval(
+                        COUNT_MATCHED_SQL, probe_project, probe_dataset, probe_term
+                    )
+                    or 0
+                )
             plan = "\n".join(
                 row[0]
                 for row in await conn.fetch(

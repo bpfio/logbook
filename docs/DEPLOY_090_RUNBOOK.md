@@ -3,6 +3,7 @@
 > 适用：`logbook:0.8.8` → `logbook:0.9.0`，QNAP 生产双容器。
 > 前置：**必须获得用户批准**；已有一份当日 `pg_dump` 备份。
 > 变更：迁移 20（可见性短路）+ 21（关闭 RLS）+ 22（legacy 表归档）；工具面 14 → 9。
+> 状态：**2026-12-04 已部署并验收通过**（DEV-2026-12-04-07；备份 `logbook_pre_0.9.0_20261204_0947.dump`）。
 
 ## 一、变更与兼容性
 
@@ -41,8 +42,9 @@ docker save logbook:0.9.0 | ssh admin@<nas-host> \
 ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
   cd /share/CACHEDEV1_DATA/Container/logbook && \
   docker exec logbook-postgres pg_dump -U postgres -d logbook -Fc \
-    > backups/logbook_pre_0.9.0_$(date +%Y%m%d_%H%M).dump && \
-  docker exec logbook-app python -m logbook.migrate up'
+    > backups/logbook_pre_0.9.0_$(date +%Y%m%d_%H%M).dump'
+# 注意：旧镜像 0.8.8 内没有 20–22 号迁移文件，不要指望在旧容器里迁移；
+# 迁移由 0.9.0 容器启动时自动应用（日志出现 applied=[20_freeze_acl_mode.sql,...]）。
 
 # 3. 切换镜像并双容器重建（必须 down/up，避免 netns 脱节）
 ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
@@ -50,6 +52,10 @@ ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-st
   cp -p compose.yaml compose.yaml.bak_090 && \
   sed -i "s#image: logbook:0.8.8#image: logbook:0.9.0#" compose.yaml && \
   docker compose down && docker compose up -d'
+
+# 4. 迁移后补统计信息（实测缺失时同一查询冷态 765ms，ANALYZE 后 1.0–1.7ms）
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker exec -i logbook-postgres psql -U postgres -d logbook -c "ANALYZE shared.records"'
 ```
 
 ## 四、验收（全部通过才算成功）
