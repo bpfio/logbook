@@ -334,3 +334,56 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 ```
 
 生产检查点：`CHK-20261204-0.9.3`（`logbook` 项目，id **26419**，`commit_head=d49e623`）。
+
+---
+
+## 十五、会话收尾归档（2026-12-04 11:30，0.9.3 定版）
+
+### 1. 权威状态
+
+| 项 | 值 |
+|---|---|
+| 版本 | `0.9.3` |
+| 代码 | 本地 HEAD = `origin/main`（`bpfio/logbook` main），工作区 clean |
+| 生产 | `logbook-app: logbook:0.9.3`、`logbook-postgres: pgvector/pgvector:pg18`；均 Up，restarts=0 |
+| 迁移 | 01–24（24 = `24_trgm_keyword_index.sql`） |
+| 数据 | `shared.records` 23,511 行（含本轮两条检查点记录）；库总 577MB |
+| 索引 | `idx_records_tsv` 131MB、`idx_records_vector_hnsw` 85MB、`idx_records_text_trgm` 95MB、`idx_records_doc_pattern` 1.6MB |
+| 内存限额 | app 512M（实测 92.7MiB）、postgres 256M（实测 84–156MiB，随查询波动） |
+| 工具面 | MCP 9 个工具（`logbook-mcp-server 0.9.3`） |
+| 检索 | 4 通道：exact / fulltext / trgm / vector，RRF 融合；默认 `hybrid_rrf` |
+| 金标 | 26 题 `recall@5=0.8846`、`MRR@5=0.6564` |
+| 门禁 | `gate.sh full` 6/6 全绿；`check_search_plan` 六项断言 `gin/docno/trgm` 全 yes |
+| doctor | 全绿（含"中文关键词索引: idx_records_text_trgm 命中"） |
+
+### 2. 本次会话跨度（0.9.2 → 0.9.3）
+
+| 批次 | 内容 | 关键证据 |
+|---|---|---|
+| 0.9.2 | 写入契约三路径校验（F-SCHEMA-GAP）、时效意图加权（F-GOLD-RECENCY）、向量补齐脚本（F-DATA-NOVEC） | recall 0.80→0.8846；article 16,330 行额外字段 0 |
+| 收尾验收 | 只读确认生产可用（容器/doctor/金标/计划/MCP 双通道） | 第十三节 |
+| 0.9.3 | pg_trgm 表达式 GIN + `trgm` 检索通道 + postgres 256M | 3 词 ILIKE 5.8s→234ms；金标不回归 |
+
+### 3. 未决事项（均不阻塞）
+
+1. 金标 #2/#10/#13 仍未进前五（0.9.1 基线同样失败）：自然语言整句不切词，要提升得做中文切词或近义改写，属独立议题。
+2. 近义表达（"小卖部"→"个体工商户"）只能靠向量通道。
+3. trigram 索引使 upsert 多一次索引维护，写吞吐未单独压测（23 笔回放正常）。
+4. 463/493 条历史 `sys_task` 缺 `payload.task_id/title`，patch 更新前需先补 payload（历史数据未动）。
+5. rerank 密钥建议轮换（全程未读取、未回显；精排默认关闭）。
+
+### 4. 恢复与运维入口
+
+- 运维文档：[DEVLOG.md](DEVLOG.md)（`L-TRGM-1204` / `DEV-2026-12-04-13`）、[DEPLOY_090_RUNBOOK.md](DEPLOY_090_RUNBOOK.md)（0.9.3 增量）、[AGENT_MEMORY.md](AGENT_MEMORY.md)（trgm 三条坑位）
+- 复验四连：
+
+```bash
+ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker exec logbook-app python -m logbook.cli doctor; \
+  docker exec logbook-app python /tmp/check_search_plan.py --min-rows 5000; \
+  docker exec logbook-app python -m logbook.cli eval --project taxbase \
+    --dataset tax_regulation_article --aggregate-parent --json'
+```
+
+- 备份/回滚：`backups/logbook_pre_0.9.3_20261204_1104.dump`(83MB)、`compose.yaml.bak_093`、保留 `logbook:0.9.2` 镜像
+- MCP 长连接：容器重建后客户端会 `Transport closed`，重开会话即恢复；服务端可用 `ssh nas mcp` 直连自检
