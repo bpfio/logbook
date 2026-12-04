@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (95)
+## 一、任务台账 (96)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-STATE-1204 | closed | docs | 会话状态归档：0.9.0 单用户收口全量交接 | 本次提交 | `docs/session_state_2026-12-04.md`: 目标判定 (单用户已实现/极简代码面达成/高可靠有证据/生产未部署)、9 条提交链、真实备份实测 (894ms→8.6ms)、当前形态 (9 工具、7,257 行、22 迁移)、待批准部署验收清单、6 条新坑位 (RLS 挤索引/自愈开回/视图限制/约束撞名/恢复需 ANALYZE/空转旧协议)、运维参考; 生产 checkpoint 同步写入 session_checkpoint (DEV-2026-12-04-03) |
 | L-MAILBOX-ACL-ARCHIVE | closed | refactor | 三步减法: 下线信箱/租约 → 删除 ACL 死代码 → legacy 表归档 | 本次提交 | ①信箱/租约: 移除 4 个工具 + 4 个 resources + db 层 11 个方法 + client 便捷方法 + 2 个测试文件 (表与历史数据保留); ②ACL 死代码: 删除 ensure_acl_bootstrap/ensure_principal/is_admin/probe_project/group_*/角色命名 等约 840 行, project_init 去掉 groups 与可见性守卫; ③迁移 22: 109 张 `_legacy_*` 表迁入 `archive_<schema>` 归档区 (约束名跨 schema 冲突 → 改为按来源 schema 分区), 探针 22 行标记 cancelled; 规模: src 8,973→7,263 行 (-19%), db.py 1,873, mcp_server.py 1,620, 工具 14→9; 真实备份彩排 19–22 全通 (348 条 legacy_devlogs / 23 条 rules 完整迁入); gate 6/6 全绿 (DEV-2026-12-04-01) |
 | L-SINGLE-USER | closed | refactor | 0.9.0 单用户收口: 关闭 RLS、移除角色降权、下线群组工具 | 本次提交 | 目标明确为单用户/极简/高可靠后, 多用户 ACL 从"冻结"改为"下线": 迁移 21 对 6 张表 DISABLE ROW LEVEL SECURITY (devlogs/researches 已是视图, 按 relkind 守卫自动跳过, 可逆注释内置); db.py 删除 SET ROLE/模式切换/`refresh_acl_mode`/启动期 ACL 引导, schema 自愈不再 ENABLE RLS (此前它会把迁移 21 的效果悄悄改回去); 删除 group_manage 工具 (14→13) 与 `scripts/backfill_permissions.py`、多用户 ACL 测试; 新增 `tests/test_single_user_mode.py` (RLS 关闭 / 属主直连 / 20k 行命中 GIN); 真实备份彩排 19/20/21 全通, RLS=false, 查询 54–60ms 热 (恢复后未 ANALYZE 会 613ms, 已写入 restore_drill.sh); gate 6/6 全绿 (DEV-2026-12-03-45) |
 | L-DEPLOY-089-IMAGE | closed | verify | 0.8.9 镜像本地构建与镜像内迁移验证 | 本次提交 | `docker build -t logbook:0.8.9-rc .` 成功 (344MB, 与 0.8.8/0.8.7 同尺寸); 镜像内断言: `logbook.__version__=0.8.9`、`/app/sql/20_freeze_acl_mode.sql` 与金标 JSON 均存在; 用镜像本身执行部署时同款命令 `python -m logbook.migrate up` (--network host 连隔离库) 从空库应用 01–20 全部成功; 部署窗口只需 `docker save/load` + 同一命令, 无需临时装依赖 (DEV-2026-12-03-44) |

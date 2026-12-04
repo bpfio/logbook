@@ -1,0 +1,88 @@
+# 会话状态归档 — 2026-12-04（0.9.0 单用户收口）
+
+> 归档时点：2026-12-04，HEAD `238ef1d`（与 `origin/main` 一致，工作区 clean）。
+> 生产仍在 `logbook:0.8.8`（schema_migrations=19），0.9.0 待批准部署。
+
+---
+
+## 一、本轮目标与结论
+
+用户目标从"降低复杂度、冻结过度工程化"收敛为明确的四字标准：**单用户、极简、高可靠**。
+
+- **单用户：已实现。** 行级安全关闭，数据面以属主直连，`LOGBOOK_AGENT_ID` 只做审计标注。
+- **极简：代码面达成。** 工具 14 → 9，`src/` 8,973 → 7,257 行（-19%），ACL/信箱/租约代码全部移除。
+- **高可靠：有证据。** `gate.sh full` 6/6 全绿（120 单测 + 32 集成），真实生产备份彩排迁移 19–22 全通。
+- **未完成：生产部署。** 0.9.0 镜像与迁移 20/21/22 未上生产，需用户批准。
+
+---
+
+## 二、提交链（f44fe22 → 238ef1d）
+
+| commit | 内容 |
+|---|---|
+| `325c925` | 冻结可见性参数面：迁移 20 + 开放态不降权，恢复 GIN 索引 |
+| `0f82095` | P1–P3：冻结推广面、`channels` 回显、gate 性能基线、doctor 三项断言、恢复演练脚本 |
+| `5e392bb` | 0.8.9 部署手册 + 迁移对 0.8.8 惰性实证 |
+| `bc6b227` | 0.8.9 在生产备份上彩排（真实数据 894ms → 8.6ms） |
+| `9e595cf` | 镜像构建与镜像内迁移验证 |
+| `f7cad64` | **0.9.0 单用户收口**：迁移 21 关闭 RLS，移除 SET ROLE/模式切换/启动期 ACL 引导，下线 `group_manage` |
+| `3019067` | 部署手册升级到 0.9.0 |
+| `dd467a3` | **三步减法**：信箱/租约下线、ACL 死代码删除、legacy 表归档（迁移 22） |
+| `238ef1d` | 清理死导入与死方法 |
+
+---
+
+## 三、关键实测证据
+
+| 场景 | 结果 |
+|---|---|
+| 生产备份（7,171 行）旧路径（SET ROLE + RLS）查询「契税」 | 894ms，`idx_records_scope` 扫 5,057 行 |
+| 同查询单用户路径 | 8.6–60ms，`idx_records_tsv` 仅 26 候选 |
+| `check_search_plan.py --min-rows 5000` | `rls=False current_user=logbook gin_index=yes` → PASS |
+| 迁移彩排（18 号状态备份 → up） | `applied=['19','20','21','22']`，01–18 校验和全匹配 |
+| 归档校验 | 109 张 `_legacy_*` 迁入 `archive_<schema>`；`legacy_devlogs=348`、`rules=23` 完整；`shared.records` 不变 |
+| 恢复演练 | 35MB dump 恢复 + ANALYZE + 核对 + 销毁，脚本化 |
+
+---
+
+## 四、当前系统形态
+
+- **MCP 工具 9 个**：`record_upsert` / `records_bulk_upsert` / `record_query` / `record_search` / `record_stats` / `dataset_manage` / `project_manage` / `logbook_brief` / `export_markdown`
+- **资源模板 3 个**：tasks/active、waitings/open、researches/recent；静态资源 3 个：projects、rules、engineering、schema/fields
+- **代码**：`db.py` 1,867 行、`mcp_server.py` 1,620 行、`src/` 合计 7,257 行
+- **迁移**：22 个（20 可见性短路、21 关闭 RLS、22 legacy 归档）
+- **检索**：默认 `hybrid`（RRF + 文号精确通道），单用户下稳定命中 `idx_records_tsv`
+
+---
+
+## 五、待办与待批准
+
+1. **部署 0.9.0 到生产**（唯一阻塞项）：
+   - 迁移 20/21/22 + 镜像 `logbook:0.9.0`
+   - 验收：`schema_migrations=22`、工具 9、归档 109、`gin_index=yes`、金标 recall@5 0.80 / MRR 0.5767、关键词 <1s
+   - 手册：`docs/DEPLOY_090_RUNBOOK.md`（含三级回滚）
+2. 部署后建议：轮换曾明文出现过的 `RERANK_API_KEY`（当前默认关闭精排）。
+3. 数据保留但已不参与运行：`groups`/`principals`/`project_groups`/`principal_groups`/`agent_messages`/`file_leases`，以及 `archive_<schema>` 下的 109 张历史表。
+
+---
+
+## 六、本轮新增坑位（防回归）
+
+| 坑位 | 机理 | 处置 |
+|---|---|---|
+| RLS 挤掉全文索引 | 策略逐行调用 `acl_project_visible`（3 个子查询），规划器弃 GIN 改走作用域索引/全扫：16,330 行 47ms → 970ms 热 / 13s 冷 | 0.9.0 单用户直接关闭 RLS；任何"再加回权限"的方案必须先跑 `check_search_plan.py` |
+| schema 自愈偷偷开回 RLS | `ensure_datasets_and_records_schema()` 内有 `ENABLE ROW LEVEL SECURITY`，迁移 21 会被改回去 | 已删除该语句与策略断言 |
+| 视图不能关 RLS | `shared.devlogs`/`researches` 是兼容视图，`ALTER TABLE ... DISABLE ROW LEVEL SECURITY` 直接报错 | 迁移 22 前按 `relkind='r'` 守卫 |
+| 归档约束名撞车 | 把多 schema 的表塞进同一 archive schema，`pkey` 名字冲突 | 改为按来源 schema 分 `archive_<schema>` 区 |
+| 备份恢复后没统计信息 | `pg_restore` 不恢复统计，规划器选错索引（613ms vs 54ms） | `restore_drill.sh` 内置 `ANALYZE` |
+| 空转的旧协议 | 信箱/租约冻结半年仍占 4 工具 + 4 resources + 约 500 行 db 代码 | 0.9.0 整体删除，表与数据保留 |
+
+---
+
+## 七、运维参考
+
+- 宿主：`ssh nas`（容器路径 `/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker`）
+- 白名单：`ssh sysadmin@192.168.1.68 'logbook doctor|eval|status'`（该 IP 是 logbook-app 的 macvlan 地址）
+- 部署：必须 `docker compose down && up -d`，只重启 app 会导致 postgres netns 脱节
+- 回滚：镜像 tag 改回 `0.8.8` 后 down/up；RLS 可按迁移内的注释重新 ENABLE
+- 本地门禁：`bash scripts/gate.sh full`；隔离库 `scripts/test_db.sh start|stop`
