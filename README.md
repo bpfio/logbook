@@ -97,9 +97,9 @@
 
 ---
 
-## 🚀 MCP 2.x 全维原语支持 (13 个核心正典工具)
+## 🚀 MCP 2.x 全维原语支持 (9 个核心正典工具)
 
-Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面收敛至 13 个高内聚核心正典原语。
+Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面收敛至 9 个高内聚核心正典原语。
 0.9.0 起为**单用户模式**：行级安全关闭，身份只做审计标注，不再有角色与群组权限层。
 
 ### 1. 通用事实表操作原语 (Universal Fact Engine)
@@ -113,14 +113,10 @@ Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面
 * `dataset_manage(action, dataset_code, name, schema, ...)`：业务数据集元数据与 JSON Schema 契约治理 (`register`, `update_schema`, `list`)
 * `project_manage(action, repo, title, description, ...)`：项目租户全生命周期管理 (`init`, `update`, `list`, `query`)
 
-> 群组/RBAC 能力已于 0.9.0 下线（工具移除，表与历史数据保留）；单用户下身份仅用于审计归属。
+> 群组/RBAC、信箱、文件租约能力已于 0.9.0 全部下线（工具移除，表与历史数据保留）；
+> 单用户下身份仅用于审计归属，并发协作改用 git 分支或独立 worktree。
 
-### 3. 智能体协同通信与代码互斥
-* 信箱工具（`message_send` / `message_inbox` / `message_action`）已于 2026-12 冻结：接口保留以兼容历史调用，但不再出现在开工简报与推荐工作流中。
-* `message_action(action, message_id)`：邮件状态流转管理 (`read` 已读核销, `archive` 归档/解归档)
-* 文件租约工具（`lease_acquire` / `lease_release` / `lease_query` / `lease_manage`）已于 2026-12 冻结：并发修改改用 git 分支或独立 worktree 隔离。
-
-### 4. 全局概览与正典导出
+### 3. 全局概览与正典导出
 * `logbook_brief(project)`：一次调用返回全项目 open tasks/findings/waitings + running 批次 + 最近 devlog 标题的 brief digest，单包严格 ≤2K token
 * `export_markdown(project, output_path)`：双向无损将事实数据导出为 100% 格式对齐的 DEVLOG.md（带路径白名单安全隔离）
 

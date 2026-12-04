@@ -28,7 +28,6 @@ except ImportError:
 
 from .models import (
     Project, slug_to_schema_name,
-    AgentMessage, FileLease,
     Dataset, DataRecord, DatasetCategory, RecordStatus,
 )
 from .sanitizer import sanitize_text
@@ -99,37 +98,6 @@ if hasattr(mcp, "_handle_call_tool"):
 
 QUERY_LIMIT_MAX = 200
 
-
-def _trusted_agent_identity(explicit_agent: str | None = None) -> tuple[str | None, dict | None]:
-    trusted_identity = os.getenv("LOGBOOK_AGENT_ID", "").strip()
-    if not trusted_identity:
-        return None, tool_error(
-            "CALLER_IDENTITY_REQUIRED",
-            "缺少可信 LOGBOOK_AGENT_ID，无法执行多 Agent 身份操作",
-        )
-    if explicit_agent is not None and explicit_agent.strip() != trusted_identity:
-        return None, tool_error(
-            "CALLER_IDENTITY_MISMATCH",
-            "调用参数中的 Agent 身份与可信身份不一致",
-        )
-    return trusted_identity, None
-
-
-async def _require_admin(action: str) -> str | None:
-    """群组管理面 admin 门禁。
-
-    - 有可信身份: 必须为 shared.principals.is_admin, 否则 ADMIN_REQUIRED 拒绝;
-    - 无身份 (本机 legacy/CLI 模式): 视为系统面全权, 保持存量行为。
-    """
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip()
-    if not identity:
-        return None
-    if not await db.is_admin(identity):
-        raise ToolError(
-            "ADMIN_REQUIRED",
-            f"[{action}] 属于群组管理面操作, 仅 admin 账户可执行; 当前身份 [{identity}] 非 admin。",
-        )
-    return identity
 
 
 def tool_shell(fn):
@@ -378,26 +346,6 @@ async def get_open_waitings_resource(project: str) -> str:
         return f"读取阻塞待办失败: {e}"
 
 
-@mcp.resource("logbook://{project}/leases/active")
-async def get_active_leases_resource(project: str) -> str:
-    """提供指定项目当前所有有效且未过期的代码文件租约软锁看板。"""
-    try:
-        proj = await validate_and_negotiate_project(project, is_write=False)
-        leases = await db.query_file_leases(proj)
-        if not leases:
-            return f"项目 [{proj}] 当前无活跃文件租约 (全部代码文件可自由申请)。"
-        lines = [
-            f"# 项目 [{proj}] 活跃文件租约看板",
-            "",
-            "| 文件路径 | 锁定 Agent | 来源 IP | 租约到期时间 |",
-            "|---|---|---|---|"
-        ]
-        for l in leases:
-            lines.append(f"| {_v(l, 'file_path')} | {_v(l, 'agent_name')} | {_v(l, 'agent_ip')} | {format_beijing(_v(l, 'lease_expires_at'))} |")
-        return "\n".join(lines)
-    except Exception as e:
-        return f"读取活跃文件租约失败: {e}"
-
 
 @mcp.resource("logbook://{project}/researches/recent")
 async def get_recent_researches_resource(project: str) -> str:
@@ -425,102 +373,6 @@ async def get_recent_researches_resource(project: str) -> str:
         return "\n".join(lines)
     except Exception as e:
         return f"读取技术调研记录失败: {e}"
-
-
-@mcp.resource("logbook://{project}/mailbox/summary")
-async def get_mailbox_summary_resource(project: str) -> str:
-    """【已冻结 · DEPRECATED】指定项目内的信箱未读看板（保留兼容，不再推荐使用）。"""
-    try:
-        proj = await validate_and_negotiate_project(project, is_write=False)
-        summaries = await db.get_mailbox_summary(proj)
-        if not summaries:
-            return f"项目 [{proj}] 当前信箱全部已读 (无未决待收信件)。"
-        lines = [
-            f"# 项目 [{proj}] 对讲信箱未读看板",
-            "",
-            "| 收件 Agent | 未读信件数 | 待提取信件 ID 清单 | 最近投递时间 |",
-            "|---|---|---|---|"
-        ]
-        for s in summaries:
-            ids_str = ", ".join(f"#{i}" for i in s.get("unread_ids", []))
-            lines.append(f"| {s['to_agent']} | {s['unread_count']} | {ids_str} | {format_beijing(s['latest_at'])} |")
-        lines.extend([
-            "",
-            "> 提示：目标 Agent 可直接调用 `message_read(message_id=...)` 精确提取信件详情并自动核销。"
-        ])
-        return "\n".join(lines)
-    except Exception as e:
-        return f"读取信箱摘要失败: {e}"
-
-
-@mcp.resource("logbook://mailbox/{agent_name}/inbox")
-async def get_agent_personal_inbox_resource(agent_name: str) -> str:
-    """提供指定 Agent 的全局个人信箱未读与近期消息 Markdown 视图 (零开销直读)。"""
-    try:
-        name = agent_name.strip()
-        trusted_identity, identity_error = _trusted_agent_identity(name)
-        if identity_error:
-            return f"拒绝读取 Agent [{name}] 的个人信箱: {identity_error['error_type']}"
-        msgs = await db.get_agent_inbox(project_id=None, agent_name=name, unread_only=True, limit=20)
-        is_unread = True
-        if not msgs:
-            is_unread = False
-            msgs = await db.get_agent_inbox(project_id=None, agent_name=name, unread_only=False, limit=10)
-        if not msgs:
-            return f"Agent [{name}] 的个人信箱为空 (无历史或未读信件)。"
-        status_desc = "未读信件" if is_unread else "近期历史信件 (最近 10 封)"
-        lines = [
-            f"# Agent [{name}] 个人信箱 ({status_desc})",
-            "",
-            "| ID | 项目 | 发件 Agent | 发件端真实 IP | 主题 | 状态 | 投递时间 |",
-            "|---|---|---|---|---|---|---|"
-        ]
-        for m in msgs:
-            st = "未读" if not m.is_read else "已读"
-            lines.append(f"| {m.id} | {m.project_id} | {m.from_agent} | {m.from_ip} | {m.subject} | {st} | {format_beijing(m.created_at)} |")
-        lines.extend([
-            "",
-            "> 提示：阅读正文详情请调用工具 `message_read(message_id=...)` 或发送回信 `message_send(...)`。"
-        ])
-        return "\n".join(lines)
-    except Exception as e:
-        return f"读取 Agent [{agent_name}] 个人信箱失败: {e}"
-
-
-@mcp.resource("logbook://{project}/mailbox/{agent_name}")
-async def get_agent_project_mailbox_resource(project: str, agent_name: str) -> str:
-    """提供指定项目内某 Agent 的专属信箱未读与近期消息 Markdown 视图。"""
-    try:
-        proj = await validate_and_negotiate_project(project, is_write=False)
-        name = agent_name.strip()
-        trusted_identity, identity_error = _trusted_agent_identity(name)
-        if identity_error:
-            return f"拒绝读取项目 [{project}] Agent [{name}] 的信箱: {identity_error['error_type']}"
-        msgs = await db.get_agent_inbox(project_id=proj, agent_name=name, unread_only=True, limit=20)
-        is_unread = True
-        if not msgs:
-            is_unread = False
-            msgs = await db.get_agent_inbox(project_id=proj, agent_name=name, unread_only=False, limit=10)
-        if not msgs:
-            return f"项目 [{proj}] 中 Agent [{name}] 的专属信箱为空。"
-        status_desc = "未读信件" if is_unread else "近期历史信件 (最近 10 封)"
-        lines = [
-            f"# 项目 [{proj}] Agent [{name}] 专属信箱 ({status_desc})",
-            "",
-            "| ID | 发件 Agent | 发件端真实 IP | 主题 | 状态 | 投递时间 |",
-            "|---|---|---|---|---|---|"
-        ]
-        for m in msgs:
-            st = "未读" if not m.is_read else "已读"
-            lines.append(f"| {m.id} | {m.from_agent} | {m.from_ip} | {m.subject} | {st} | {format_beijing(m.created_at)} |")
-        lines.extend([
-            "",
-            "> 提示：阅读正文详情请调用工具 `message_read(message_id=...)` 或发送回信 `message_send(...)`。"
-        ])
-        return "\n".join(lines)
-    except Exception as e:
-        return f"读取项目 [{project}] Agent [{agent_name}] 信箱失败: {e}"
-
 
 @mcp.resource("logbook://projects")
 async def get_projects_resource() -> str:
@@ -677,11 +529,7 @@ async def project_init(
     - title: 必填。项目全称或中文名称 (如 '出口退税涉税风险穿透分析与研判')。
     - description: 可选。项目背景与核心职责简述。
     - schema_name: 可选。指定物理 Schema 名称 (缺省由 repo 尾部名称自动安全派生)。
-    - groups: 可选。建库时挂载的群组 (挂载即收口: 组内互见互写, 跨组不可见);
-      缺省挂载调用者所在的全部群组; admin 可指定任意群组。
-      不挂组 = legacy 开放态 (全体账户可见可写), 可后续由 admin group_grant 收口。
     """
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
     clean_repo = sanitize_text(repo).clean_text.strip()
     clean_title = sanitize_text(title).clean_text.strip()
     clean_desc = sanitize_text(description).clean_text.strip() if description else None
@@ -689,51 +537,12 @@ async def project_init(
     if not clean_repo or not clean_title:
         return tool_error("INVALID_ARGUMENT", "repo 与 title 参数均为必填项，禁止为空！", tool="project_init")
 
-    # 多用户语义守卫: 项目物理存在但当前身份不可见 → 语义化拒绝 (不泄露存在性细节以外的信息)
-    probe_schema = schema_name or slug_to_schema_name(clean_repo)
-    probe = await db.probe_project(probe_schema, agent=identity)
-    if probe["exists"] and not probe["visible"] and not (identity and await db.is_admin(identity)):
-        return tool_error(
-            "PROJECT_NOT_VISIBLE",
-            f"项目 [{probe_schema}] 已存在且已挂载群组, 您的账户无访问权 (跨组不可见); 如需接入请联系 admin 将您加入对应群组。",
-            project=probe_schema,
-            tool="project_init",
-        )
-
     proj = await db.register_project(
         slug=clean_repo,
         title=clean_title,
         description=clean_desc,
-        schema_name=schema_name
+        schema_name=schema_name,
     )
-
-    # 建库挂组: 新建项目挂请求群组 (或调用者所在群组); 已存在项目不自动改挂载面 (由 admin 管理)
-    was_new = not probe["exists"]
-    attached: list[str] = []
-    if was_new and db.acl_bootstrapped:
-        if groups:
-            if identity and not await db.is_admin(identity):
-                mine = set(await db.get_principal_groups(identity))
-                disallowed = set(groups) - mine
-                if disallowed:
-                    return tool_error(
-                        "ADMIN_REQUIRED",
-                        f"非 admin 账户仅能将新项目挂载到自己所在的群组; 无权挂载: {sorted(disallowed)}",
-                        tool="project_init",
-                    )
-            for g in sorted(set(groups)):
-                try:
-                    await db.grant_group_project(g, proj.schema_name, operator=identity)
-                    attached.append(g)
-                except ValueError:
-                    return tool_error("GROUP_NOT_FOUND", f"群组 [{g}] 不存在, 请先 group_record 创建。", tool="project_init")
-        elif identity:
-            for g in await db.get_principal_groups(identity):
-                try:
-                    await db.grant_group_project(g, proj.schema_name, operator=identity)
-                    attached.append(g)
-                except ValueError:
-                    continue
 
     return {
         "success": True,
@@ -741,9 +550,7 @@ async def project_init(
         "project": proj.schema_name,
         "repo": proj.slug,
         "title": proj.title,
-        "groups_attached": attached,
-        "message": f"项目 [{proj.slug}] 研发台账空间已成功开通！物理 Schema: [{proj.schema_name}]"
-                   + (f"；已挂载群组: {attached} (组内互见互写, 跨组不可见)" if attached else "；当前为 legacy 开放态 (未挂组)"),
+        "message": f"项目 [{proj.slug}] 研发台账空间已成功开通！物理 Schema: [{proj.schema_name}]",
     }
 
 
@@ -770,19 +577,6 @@ async def project_update(
     if clean_title is None and clean_desc is None:
         return tool_error("INVALID_ARGUMENT", "title 与 description 至少需要提供一项进行更新！", tool="project_update")
 
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    probe = await db.probe_project(clean_proj, agent=identity)
-    if not probe["exists"]:
-        return tool_error("PROJECT_NOT_FOUND", f"项目 [{clean_proj}] 不存在，请先使用 project_init 创建。", tool="project_update")
-
-    if not probe["visible"] and not (identity and await db.is_admin(identity)):
-        return tool_error(
-            "PROJECT_NOT_VISIBLE",
-            f"项目 [{clean_proj}] 已存在且已挂载群组, 您的账户无访问权 (跨组不可见); 如需修改请联系 admin 将您加入对应群组。",
-            project=clean_proj,
-            tool="project_update",
-        )
-
     updated = await db.update_project(clean_proj, title=clean_title, description=clean_desc)
     if not updated:
         return tool_error("PROJECT_NOT_FOUND", f"未找到匹配的项目 [{clean_proj}] 元数据。", tool="project_update")
@@ -796,147 +590,6 @@ async def project_update(
         "description": updated.description,
         "message": f"项目 [{updated.slug}] 元数据已成功更新！标题: [{updated.title}]",
     }
-
-
-# =============================================================================
-# 一·五、 多用户分组权限管理面 (0.5.0, admin 门禁)
-# =============================================================================
-
-@tool_shell
-async def group_record(
-    group_name: str,
-    description: str | None = None,
-) -> dict:
-    """创建或更新群组 (admin 门禁)。群组是项目可见性的唯一边界: 组内互见互写, 跨组不可见。
-
-    - group_name: 必填。群组名 (2~64 位字母数字下划线中划线)。
-    - description: 可选。群组职责说明。
-    """
-    await _require_admin("group_record")
-    name = sanitize_text(group_name).clean_text.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,63}", name):
-        return tool_error("INVALID_ARGUMENT", "group_name 需为 2~64 位字母/数字/下划线/中划线。", tool="group_record")
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    g = await db.create_group(name, description, identity)
-    return {"success": True, "ok": True, "group": g}
-
-
-@tool_shell
-async def group_grant(group_name: str, project: str) -> dict:
-    """将项目挂载到群组 (admin 门禁)。挂载即收口: 未挂组用户立即对该项目不可见不可写。"""
-    await _require_admin("group_grant")
-    name = sanitize_text(group_name).clean_text.strip()
-    gname = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,63}", name)
-    if not gname:
-        return tool_error("INVALID_ARGUMENT", "group_name 非法。", tool="group_grant")
-    proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=True)
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    await db.grant_group_project(name, proj, identity)
-    await db.reset_data_pool()
-    return {
-        "success": True, "ok": True,
-        "group": name, "project": proj,
-        "message": f"项目 [{proj}] 已挂载到群组 [{name}]: 组内互见互写, 跨组不可见 (授权已即时生效)。",
-    }
-
-
-@tool_shell
-async def group_revoke(group_name: str, project: str) -> dict:
-    """将项目从群组摘除 (admin 门禁)。摘后若无任何挂载组, 项目回到 legacy 开放态。"""
-    await _require_admin("group_revoke")
-    name = sanitize_text(group_name).clean_text.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,63}", name):
-        return tool_error("INVALID_ARGUMENT", "group_name 非法。", tool="group_revoke")
-    proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=True)
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    await db.revoke_group_project(name, proj, identity)
-    await db.reset_data_pool()
-    return {"success": True, "ok": True, "group": name, "project": proj,
-            "message": f"项目 [{proj}] 已从群组 [{name}] 摘除。"}
-
-
-@tool_shell
-async def group_member_add(group_name: str, agent_name: str) -> dict:
-    """将账户加入群组 (admin 门禁)。账户不存在时自动注册。"""
-    await _require_admin("group_member_add")
-    name = sanitize_text(group_name).clean_text.strip()
-    agent = sanitize_text(agent_name).clean_text.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,63}", name):
-        return tool_error("INVALID_ARGUMENT", "group_name 非法。", tool="group_member_add")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", agent):
-        return tool_error("INVALID_ARGUMENT", "agent_name 非法。", tool="group_member_add")
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    await db.add_group_member(name, agent, identity)
-    await db.reset_data_pool()
-    return {"success": True, "ok": True, "group": name, "agent": agent,
-            "message": f"账户 [{agent}] 已加入群组 [{name}], 立即获得该群组全部挂载项目的读写权。"}
-
-
-@tool_shell
-async def group_member_remove(group_name: str, agent_name: str) -> dict:
-    """将账户移出群组 (admin 门禁)。移除后对该群组挂载项目立即不可见。"""
-    await _require_admin("group_member_remove")
-    name = sanitize_text(group_name).clean_text.strip()
-    agent = sanitize_text(agent_name).clean_text.strip()
-    identity = os.getenv("LOGBOOK_AGENT_ID", "").strip() or None
-    removed = await db.remove_group_member(name, agent, identity)
-    await db.reset_data_pool()
-    if not removed:
-        return tool_error("MEMBERSHIP_NOT_FOUND", f"账户 [{agent}] 不在群组 [{name}] 中。", tool="group_member_remove")
-    return {"success": True, "ok": True, "group": name, "agent": agent,
-            "message": f"账户 [{agent}] 已移出群组 [{name}]。"}
-
-
-@tool_shell
-async def group_query() -> dict:
-    """查询全部群组及成员/挂载项目 (所有认证账户可读, 便于感知协作边界)。"""
-    groups = await db.list_groups()
-    return {"success": True, "ok": True, "total": len(groups), "groups": groups}
-
-
-@tool_shell
-async def principal_query() -> dict:
-    """查询当前身份的权限画像: 账户、admin 标记、所在群组。"""
-    identity, err = _trusted_agent_identity(None)
-    if err:
-        return err
-    try:
-        is_admin = await db.is_admin(identity)
-    except Exception:
-        is_admin = False
-    try:
-        groups = await db.get_principal_groups(identity)
-    except Exception:
-        groups = []
-    return {
-        "success": True, "ok": True,
-        "identity": identity,
-        "is_admin": is_admin,
-        "groups": groups,
-        "semantics": "组内互见互写, 跨组不可见; 未挂组项目为 legacy 开放态。",
-    }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @mcp.tool()
@@ -1047,308 +700,6 @@ async def brief(project: str, devlog_limit: int = 5) -> dict:
         "text": "\n".join(lines),
         "brief": data,
     }
-
-
-# =============================================================================
-# 七、 多 Agent 对讲信箱与代码文件租约工具集 (0.3.0)
-# =============================================================================
-
-@mcp.tool()
-@tool_shell
-async def message_send(
-    project: str,
-    from_agent: str,
-    to_agent: str,
-    subject: str,
-    content: str,
-    from_ip: str | None = None,
-    to_ip: str | None = None,
-    task_id: str | None = None,
-    thread_id: str | None = None,
-    allow_cross_project: bool = False,
-    full: bool = False,
-) -> dict:
-    """【已冻结 · DEPRECATED】向目标 Agent 发送对讲信件或任务指派通知（保留兼容，不再新增能力）。
-
-    字段说明:
-    - project: 必填。归属项目代号。
-    - from_agent: 必填。发件人 Agent 名称 (如 'codebuddy', 'agy')。
-    - to_agent: 必填。收件人 Agent 名称 (如 'zcode', 'codebuddy')。
-    - subject: 必填。信件主题 (256字符内)。
-    - content: 必填。消息正文 (支持 Markdown)。
-    - from_ip: 可选。发件端节点 IP 地址 (缺省自动探测并填充当前节点 IP)。
-    - to_ip: 可选。目标节点 IP 地址 (缺省默认与 from_ip 保持一致)。
-    - task_id: 可选。关联的具体任务编号 (如 'L13', 'T101')。
-    - thread_id: 可选。会话线索短标识。
-    - full: 可选。True 时回显全量 Message 实体。
-    """
-    trusted_identity, identity_error = _trusted_agent_identity(from_agent)
-    if identity_error:
-        return identity_error
-    proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
-    s_sub = sanitize_text(subject).clean_text
-    s_cnt = sanitize_text(content).clean_text
-
-    clean_from_ip = detect_caller_ip(from_ip)
-    clean_to_ip = (to_ip or "").strip()
-    if not clean_to_ip:
-        clean_to_ip = clean_from_ip
-
-    msg = await asyncio.shield(
-        db.send_agent_message(
-            project_id=proj,
-            from_agent=trusted_identity,
-            to_agent=to_agent.strip(),
-            subject=s_sub,
-            content=s_cnt,
-            task_id=task_id.strip() if task_id else None,
-            thread_id=thread_id.strip() if thread_id else None,
-            from_ip=clean_from_ip,
-            to_ip=clean_to_ip,
-        )
-    )
-    # 收件人注册核验: 未注册账户仍可投递 (信任既有开放语义), 但显式告警防静默丢失
-    try:
-        recipient_registered = await db.principal_exists(to_agent.strip())
-    except Exception:
-        recipient_registered = None
-
-    slim = {
-        "success": True,
-        "ok": True,
-        "project": proj,
-        "id": msg.id,
-        "from_agent": msg.from_agent,
-        "to_agent": msg.to_agent,
-        "from_ip": msg.from_ip,
-        "to_ip": msg.to_ip,
-        "status": "sent",
-        "recipient_registered": recipient_registered,
-    }
-    if recipient_registered is False:
-        slim["warning"] = f"收件人 [{msg.to_agent}] 尚未注册 logbook 账户, 信件已投递但对方可能永远无法查收。"
-    if full:
-        slim["message"] = msg.model_dump(mode="json")
-    return slim
-
-
-
-
-@mcp.tool()
-@tool_shell
-async def message_inbox(
-    agent_name: str,
-    project: str | None = None,
-    unread_only: bool = True,
-    limit: int = 20,
-    include_archived: bool = False,
-    allow_cross_project: bool = True,
-) -> dict:
-    """【已冻结 · DEPRECATED】查收指定 Agent 的独立信箱（保留兼容，不再新增能力）。
-
-    字段说明:
-    - agent_name: 必填。要查收信箱的 Agent 身份名称 (如 'zcode')。
-    - project: 可选。指定项目过滤 (缺省为查收该 Agent 的全部跨项目信箱)。
-    - unread_only: 可选。默认 True (仅查未读)。False 时查收历史全部。
-    - limit: 可选。返回条数限制 (默认 20，上限 200)。
-    - include_archived: 可选。默认 False (归档信件不出现在收件箱)。
-    """
-    trusted_identity, identity_error = _trusted_agent_identity(agent_name)
-    if identity_error:
-        return identity_error
-    proj = None
-    if project:
-        proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
-
-    msgs = await db.get_agent_inbox(
-        project_id=proj,
-        agent_name=trusted_identity,
-        unread_only=unread_only,
-        limit=limit,
-        include_archived=include_archived,
-    )
-    items = [m.model_dump(mode="json") for m in msgs]
-    return {
-        "success": True,
-        "ok": True,
-        "agent": trusted_identity,
-        "total": len(items),
-        "messages": items,
-    }
-
-
-@tool_shell
-async def message_read(
-    message_id: int,
-    agent_name: str | None = None,
-) -> dict:
-    """阅读指定编号的信件详情，并原子标记为已读。
-
-    字段说明:
-    - message_id: 必填。信件全局唯一自增 ID。
-    - agent_name: 可选兼容参数，只能等于可信调用身份。
-    """
-    trusted_identity, identity_error = _trusted_agent_identity(agent_name)
-    if identity_error:
-        return identity_error
-    msg = await db.read_agent_message(
-        message_id=message_id,
-        agent_name=trusted_identity,
-    )
-    if not msg:
-        return tool_error("MESSAGE_NOT_READABLE", "信件不存在或当前身份无权读取")
-    return {
-        "success": True,
-        "ok": True,
-        "message": msg.model_dump(mode="json"),
-    }
-
-
-
-
-
-
-
-
-
-
-@tool_shell
-async def message_archive(
-    message_id: int,
-    archived: bool = True,
-) -> dict:
-    """归档/恢复信件 (仅收件人可操作; 归档后移出未读收件箱, 不影响对方)。"""
-    trusted_identity, identity_error = _trusted_agent_identity(None)
-    if identity_error:
-        return identity_error
-    msg = await db.archive_agent_message(
-        message_id=message_id,
-        agent_name=trusted_identity,
-        archived=archived,
-    )
-    if not msg:
-        return tool_error("MESSAGE_NOT_ARCHIVABLE", "信件不存在或您不是其收件人")
-    return {
-        "success": True,
-        "ok": True,
-        "id": msg.id,
-        "is_archived": msg.is_archived,
-        "message": f"信件 [{msg.id}] 已{'归档' if archived else '恢复'}。",
-    }
-
-
-@tool_shell
-async def lease_acquire(
-    project: str,
-    agent_name: str,
-    file_path: str,
-    duration_seconds: int = 300,
-    agent_ip: str | None = None,
-    allow_cross_project: bool = False,
-) -> dict:
-    """【已冻结 · DEPRECATED】申请代码文件修改租约（保留兼容，2026-12 起不再推荐）。
-
-    字段说明:
-    - project: 必填。项目代号。
-    - agent_name: 必填。申请锁的 Agent 名称 (如 'codebuddy')。
-    - file_path: 必填。目标代码文件相对路径 (如 'src/logbook/db.py')。
-    - duration_seconds: 可选。租约持有秒数 (默认 300 秒/5分钟，上限 3600 秒)。
-    - agent_ip: 可选。申请租约的 Agent 节点 IP 地址 (缺省自动探测填充)。
-    """
-    trusted_identity, identity_error = _trusted_agent_identity(agent_name)
-    if identity_error:
-        return identity_error
-    proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
-    clean_path = file_path.strip().lstrip("/")
-    caller_ip = detect_caller_ip(agent_ip)
-
-    ok, lease, conflict_agent = await db.acquire_file_lease(
-        project_id=proj,
-        agent_name=trusted_identity,
-        file_path=clean_path,
-        duration_seconds=duration_seconds,
-        agent_ip=caller_ip,
-    )
-    if not ok:
-        return {
-            "success": False,
-            "ok": False,
-            "error_type": "LEASE_CONFLICT",
-            "detail": f"代码文件 '{clean_path}' 当前已被 Agent [{conflict_agent}] 锁定施工中，请等待其释放或租约过期！",
-            "held_by": conflict_agent,
-            "expires_at": lease.lease_expires_at.isoformat() if lease else None,
-        }
-
-    return {
-        "success": True,
-        "ok": True,
-        "project": proj,
-        "agent": trusted_identity,
-        "agent_ip": caller_ip,
-        "file_path": clean_path,
-        "lease_expires_at": lease.lease_expires_at.isoformat() if lease else None,
-        "status": "acquired",
-    }
-
-
-@tool_shell
-async def lease_release(
-    project: str,
-    agent_name: str,
-    file_path: str,
-    allow_cross_project: bool = False,
-) -> dict:
-    """【已冻结 · DEPRECATED】释放已持有的代码文件修改租约（保留兼容）。
-
-    字段说明:
-    - project: 必填。项目代号。
-    - agent_name: 必填。持锁的 Agent 名称。
-    - file_path: 必填。代码文件相对路径。
-    """
-    trusted_identity, identity_error = _trusted_agent_identity(agent_name)
-    if identity_error:
-        return identity_error
-    proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
-    clean_path = file_path.strip().lstrip("/")
-
-    released = await db.release_file_lease(
-        project_id=proj,
-        agent_name=trusted_identity,
-        file_path=clean_path,
-    )
-    return {
-        "success": True,
-        "ok": True,
-        "project": proj,
-        "file_path": clean_path,
-        "released": released,
-    }
-
-
-@tool_shell
-async def lease_query(
-    project: str,
-    allow_cross_project: bool = False,
-) -> dict:
-    """【已冻结 · DEPRECATED】查询项目内生效租约（保留兼容）。"""
-    proj = await validate_and_negotiate_project(project, allow_cross_project=allow_cross_project)
-    leases = await db.query_file_leases(project_id=proj)
-    return {
-        "success": True,
-        "ok": True,
-        "project": proj,
-        "total": len(leases),
-        "leases": [l.model_dump(mode="json") for l in leases],
-    }
-
-
-# =============================================================================
-# 八、 研发调研知识库工具集 (0.4.0)
-# =============================================================================
-
-
-
-
 
 
 
@@ -2175,79 +1526,6 @@ async def project_manage(
 
 @mcp.tool()
 @tool_shell
-async def message_action(
-    action: Literal["read", "archive", "unarchive"],
-    message_id: int,
-    agent_name: str | None = None,
-    project: str | None = None,
-) -> dict:
-    """【已冻结 · DEPRECATED】统一对讲信箱信件状态流转（保留兼容，不再新增能力）。
-
-    字段说明:
-    - action: 必填。'read'=标记为已读; 'archive'=移入归档箱; 'unarchive'=移出归档箱。
-    - message_id: 必填。目标信件编号 (整数)。
-    - agent_name: 可选。当前操作 Agent 身份 (缺省自动探测并与当前 SSH 凭据对齐)。
-    - project: 可选。宽容参数 (信件按全局 message_id 流转，传此参数会被安全忽略以兼容多项目调用习惯)。
-    """
-    if action == "read":
-        return await message_read(message_id=message_id, agent_name=agent_name)
-    elif action == "archive":
-        return await message_archive(message_id=message_id, archived=True)
-    elif action == "unarchive":
-        return await message_archive(message_id=message_id, archived=False)
-    else:
-        return tool_error("INVALID_ARGUMENT", f"未知 action: '{action}'", tool="message_action")
-
-
-@mcp.tool()
-@tool_shell
-async def lease_manage(
-    action: Literal["acquire", "release", "query"],
-    project: str,
-    file_path: str | None = None,
-    agent_name: str | None = None,
-    duration_seconds: int = 300,
-    allow_cross_project: bool = False,
-) -> dict:
-    """【已冻结 · DEPRECATED】统一代码文件软锁管理（保留兼容，2026-12 起不再推荐）。
-
-    字段说明:
-    - action: 必填。'acquire'=抢占/续期租约; 'release'=主动释放租约; 'query'=查询当前活动租约。
-    - project: 必填。归属项目代号。
-    - file_path: 代码文件相对路径 (action 为 acquire/release 时必填)。
-    - agent_name: 可选。持有人标识 (缺省自动绑定当前 Agent)。
-    - duration_seconds: 租约有效时长 (缺省 300 秒 / 5 分钟)。
-    """
-    if action == "acquire":
-        if not file_path:
-            return tool_error("INVALID_ARGUMENT", "action='acquire' 时 file_path 为必填项！", tool="lease_manage")
-        return await lease_acquire(
-            project=project,
-            file_path=file_path,
-            agent_name=agent_name or "",
-            duration_seconds=duration_seconds,
-            allow_cross_project=allow_cross_project,
-        )
-    elif action == "release":
-        if not file_path:
-            return tool_error("INVALID_ARGUMENT", "action='release' 时 file_path 为必填项！", tool="lease_manage")
-        return await lease_release(
-            project=project,
-            file_path=file_path,
-            agent_name=agent_name or "",
-            allow_cross_project=allow_cross_project,
-        )
-    elif action == "query":
-        return await lease_query(
-            project=project,
-            allow_cross_project=allow_cross_project,
-        )
-    else:
-        return tool_error("INVALID_ARGUMENT", f"未知 action: '{action}'", tool="lease_manage")
-
-
-@mcp.tool()
-@tool_shell
 async def dataset_manage(
     action: Literal["upsert", "query"],
     code: str | None = None,
@@ -2308,10 +1586,6 @@ CORE_TOOL_NAMES = {
     "record_search",
     "record_stats",
     "dataset_manage",
-    "message_send",
-    "message_inbox",
-    "message_action",
-    "lease_manage",
     "project_manage",
     "logbook_brief",
     "export_markdown",

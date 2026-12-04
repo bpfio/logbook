@@ -62,50 +62,6 @@ class Project(BaseModel):
 
 
 # ============================================================================
-# 多 Agent 对讲信箱与文件租约模型 (0.3.0)
-# ============================================================================
-
-class AgentMessageSend(BaseModel):
-    project_id: str = Field(..., max_length=32, description="归属项目代号")
-    from_agent: str = Field(..., max_length=64, description="发件人 Agent")
-    from_ip: str = Field(default="0.0.0.0", max_length=45, description="发件端节点 IP 地址")
-    to_agent: str = Field(..., max_length=64, description="收件人 Agent")
-    to_ip: str = Field(default="0.0.0.0", max_length=45, description="收件端节点 IP 地址")
-    subject: str = Field(..., max_length=256, description="消息主题")
-    content: str = Field(..., description="消息正文 (Markdown)")
-    task_id: str | None = Field(default=None, max_length=32, description="关联任务短编号")
-    thread_id: str | None = Field(default=None, max_length=64, description="会话线索")
-
-
-class AgentMessage(AgentMessageSend):
-    id: int
-    is_read: bool = False
-    read_at: datetime | None = None
-    read_by_agent: str | None = Field(default=None, max_length=64, description="实际读取并核销信件的收件人")
-    is_archived: bool = Field(default=False, description="收件人归档标记 (仅影响本人信箱视图)")
-    archived_at: datetime | None = None
-    created_at: datetime = Field(default_factory=get_beijing_now)
-
-
-class FileLeaseAcquire(BaseModel):
-    project_id: str = Field(..., max_length=32, description="归属项目代号")
-    agent_name: str = Field(..., max_length=64, description="申请租约的 Agent")
-    agent_ip: str = Field(default="0.0.0.0", max_length=45, description="申请租约的节点 IP 地址")
-    file_path: str = Field(..., max_length=512, description="文件相对路径")
-    duration_seconds: int = Field(default=300, ge=10, le=3600, description="租约有效时长 (秒，默认 5 分钟)")
-
-
-class FileLease(BaseModel):
-    id: int
-    project_id: str
-    agent_name: str
-    agent_ip: str = Field(default="0.0.0.0", max_length=45, description="持锁 Agent 节点 IP")
-    file_path: str
-    lease_expires_at: datetime
-    created_at: datetime = Field(default_factory=get_beijing_now)
-
-
-# ============================================================================
 # 通用数据集与结构化事实记录模型 (0.5.0)
 # ============================================================================
 

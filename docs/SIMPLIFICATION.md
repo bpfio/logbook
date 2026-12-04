@@ -78,3 +78,16 @@
 
 收益：全文检索不再被逐行可见性函数挤出 GIN 索引（生产备份实测 894ms → 8.6ms）；
 启动链路少一次 ACL 引导；连接池不再有模式切换与换池逻辑。
+
+---
+
+## 七、0.9.0 三步删除（2026-12-04 执行）
+
+| 步骤 | 删除内容 | 保留项 |
+|---|---|---|
+| 1. 信箱 + 租约 | 4 个 MCP 工具、4 个 resources、db 层 11 个方法、2 个测试文件、client 便捷方法 | `agent_messages` / `file_leases` 表与历史数据 |
+| 2. ACL 死代码 | `ensure_acl_bootstrap` / `ensure_principal` / `is_admin` / `probe_project` / `group_*` / `pg_role_name` 等约 840 行 | groups / principals 表与数据；策略定义 |
+| 3. 数据归档 | 迁移 22：`_legacy_*` 109 张表迁入 `archive_<schema>`；探针 22 行标记 cancelled | 数据零删除，可原样回迁 |
+
+代码规模：`src/` 8,973 → 7,263 行（-19%）；`db.py` 2,769 → 1,873；`mcp_server.py` 2,415 → 1,620。
+工具面：14 → 9。gate 6/6 全绿，真实备份彩排（迁移 19–22）通过。

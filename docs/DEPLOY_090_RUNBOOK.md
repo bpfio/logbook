@@ -2,7 +2,7 @@
 
 > 适用：`logbook:0.8.8` → `logbook:0.9.0`，QNAP 生产双容器。
 > 前置：**必须获得用户批准**；已有一份当日 `pg_dump` 备份。
-> 变更：迁移 20（可见性短路）+ 迁移 21（关闭 RLS）；工具面 14 → 13；`record_search.channels`。
+> 变更：迁移 20（可见性短路）+ 21（关闭 RLS）+ 22（legacy 表归档）；工具面 14 → 9。
 
 ## 一、变更与兼容性
 
@@ -10,8 +10,9 @@
 |---|---|---|
 | 迁移 20 | `p_records_select` 增加 `logbook.acl_mode='open'` 短路 | 对 0.8.8 惰性：旧代码不写该 GUC，`current_setting` 为 NULL，退化为原表达式 |
 | 迁移 21 | 6 张表 `DISABLE ROW LEVEL SECURITY`（视图按 relkind 自动跳过） | 只关开关，表/数据/策略全保留；回滚见 5.1 |
+| 迁移 22 | `_legacy_*` 109 张表迁入 `archive_<schema>`；探针 22 行标记 cancelled | 数据零删除，`ALTER TABLE archive_x.t SET SCHEMA x` 可回迁 |
 | 代码 | 数据面不再 `SET ROLE`、不再启动期建角色；schema 自愈不再 `ENABLE RLS` | 0.9.0 不依赖迁移顺序 |
-| API | `record_search` 增 `channels`；移除 `group_manage` | 工具 14 → 13；旧客户端调用该工具会收到 unknown tool |
+| API | `record_search` 增 `channels`；移除群组/信箱/租约共 5 个工具 | 工具 14 → 9；旧客户端调用被移除的工具会收到 unknown tool |
 
 ## 二、上线前彩排（2026-12-03 已执行）
 
@@ -54,7 +55,7 @@ ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-st
 ## 四、验收（全部通过才算成功）
 
 ```bash
-# 1. 容器健康 + 迁移版本（期望 21）
+# 1. 容器健康 + 迁移版本（期望 22）
 ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
   docker ps --format "{{.Names}} {{.Status}}" | grep logbook; \
   docker exec -i logbook-postgres psql -U postgres -d logbook -Atc \
@@ -74,8 +75,13 @@ ssh sysadmin@<logbook-ip> 'logbook doctor'
 ssh sysadmin@<logbook-ip> 'logbook eval --json --dataset tax_regulation_article --aggregate-parent'
 # 期望: recall_at_5 = 0.80, mrr_at_5 = 0.5767
 
-# 5. 工具面（期望 13 个，且不含 group_manage）
+# 5. 工具面（期望 9 个；不含 group_manage / message_* / lease_manage）
 #    通过 MCP tools/list 核对
+
+# 6. 归档校验（期望 0 张遗留、109 张归档）
+ssh admin@<nas-host> 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
+  docker exec -i logbook-postgres psql -U postgres -d logbook -Atc \
+    "select (select count(*) from pg_tables where strpos(tablename, $$_legacy_$$) = 1 and strpos(schemaname, $$archive_$$) <> 1) as leftover, (select count(*) from pg_tables where strpos(schemaname, $$archive_$$) = 1) as archived"'
 ```
 
 ## 五、回滚

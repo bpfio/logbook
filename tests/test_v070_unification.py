@@ -15,19 +15,19 @@ from logbook.client import SingleFlight, retry_with_backoff
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_unification_13():
-    """验证 0.9.0 单用户收敛: 默认暴露 13 个核心工具 (群组管理已下线)。"""
+async def test_mcp_tools_unification_09():
+    """验证 0.9.0 单用户收敛: 默认暴露 9 个核心工具 (群组、信箱、租约已下线)。"""
     tools = await mcp.list_tools()
     tool_names = {t.name for t in tools}
-    assert len(tools) == 13
+    assert len(tools) == 9
     assert tool_names == CORE_TOOL_NAMES
     assert "record_upsert" in tool_names
     assert "record_search" in tool_names
     assert "dataset_manage" in tool_names
     assert "project_manage" in tool_names
     assert "group_manage" not in tool_names
-    assert "lease_manage" in tool_names
-    assert "message_action" in tool_names
+    assert "lease_manage" not in tool_names
+    assert "message_action" not in tool_names
 
 
 @pytest.mark.asyncio
@@ -289,8 +289,6 @@ async def test_opt10_client_sdk_enhancements():
         assert hasattr(c, "upsert_record")
         assert hasattr(c, "search_records")
         assert hasattr(c, "stats")
-        assert hasattr(c, "send_message")
-        assert hasattr(c, "inbox")
         assert hasattr(c, "list_projects")
 
 

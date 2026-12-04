@@ -76,35 +76,6 @@ async def test_concurrent_connect_creates_one_pool_and_leaks_none():
     assert leaked == []
     await db.close()
 
-
-async def test_messaging_schema_concurrent_first_check_executes_once():
-    connection = FakeConnection()
-    db = Database()
-    db._pool = FakePool(connection)
-    db._system_pool = FakePool(connection)  # ensure_project 的 DDL 走系统面 (0.5.0 双平面)
-    with patch.object(db, "connect", new=AsyncMock()):
-        await asyncio.gather(
-            db.ensure_messaging_schema(),
-            db.ensure_messaging_schema(),
-            db.ensure_messaging_schema(),
-        )
-    assert connection.execute_calls == 0
-    assert connection.fetchval_calls == 1
-    assert db._messaging_schema_ensured is True
-
-
-async def test_messaging_schema_requires_versioned_migration():
-    db = Database()
-    db._pool = FakePool(UnreadyConnection())
-    with patch.object(db, "connect", new=AsyncMock()):
-        try:
-            await db.ensure_messaging_schema()
-        except RuntimeError as exc:
-            assert "migrate up" in str(exc)
-        else:
-            raise AssertionError("unmigrated messaging schema was accepted")
-
-
 async def test_project_schema_concurrent_first_check_executes_once():
     connection = FakeConnection()
     db = Database()

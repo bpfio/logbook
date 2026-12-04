@@ -168,13 +168,15 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 
 | 模块 | 状态 | 理由与边界 |
 |---|---|---|
-| 信箱 `message_send` / `message_inbox` / `message_action` | 冻结 | 历史 20 条记录；不再出现在 brief 与推荐工作流 |
-| 租约 `lease_manage` / `lease_acquire` / `lease_release` / `lease_query` | 冻结 | 6 条记录；并发隔离改用 git 分支/worktree |
+| 信箱（工具 + 3 个 resources + db 层） | **已删除** | 0.9.0 移除；表与历史数据保留 |
+| 租约（工具 + resource + db 层） | **已删除** | 0.9.0 移除；并发隔离改用 git 分支/worktree |
 | 群组 `group_manage`（9 个动作） | **已下线** | 0.9.0 移除工具；groups / project_groups / principal_groups 表与数据保留 |
 | 行级安全 RLS | **已关闭** | 迁移 21 `DISABLE ROW LEVEL SECURITY`；策略定义保留，可逆（见迁移内注释） |
 | 多用户账户 / PG 角色降权 | **已移除** | 不再 SET ROLE、不再启动期建角色；单用户下无收益且会挤掉 GIN 索引 |
 | `search_mode` | 收敛 | 只推荐 `hybrid` / `fulltext`；`legacy`/`semantic`/`vector`/`keyword`/`auto` 为冻结兼容态 |
 | `public_safe` | 保留 | 用户明确要求：`sys_devlog` 中标记 public_safe 的记录跨项目可读 |
+| 历史表 `_legacy_*` | **已归档** | 迁移 22 迁入 `archive_<schema>` 归档区（109 张），数据零删除 |
+| 探针数据 | 标记取消 | `probe` 项目 22 行置为 `cancelled`，检索默认排除，不删除 |
 
 冻结不等于删除：表、数据、API 全部保留，只是不再新增能力。任何解冻都需要单独评审，并重跑
 `scripts/check_search_plan.py` 与金标评测。

@@ -49,9 +49,8 @@ async def _run(min_rows: int) -> int:
 
     if rls_on:
         failures.append("shared.records 仍启用 RLS: 逐行可见性判定会挤掉 GIN 索引")
-    data_role = db.data_role_name
-    if data_role and current_user == data_role:
-        failures.append(f"数据面仍降权到 {data_role}: 单用户模式不应 SET ROLE")
+    if str(current_user).startswith("lb_u_"):
+        failures.append(f"数据面仍降权到 {current_user}: 单用户模式不应 SET ROLE")
 
     if not sample:
         print("SKIP: shared.records 无数据, 跳过执行计划断言")

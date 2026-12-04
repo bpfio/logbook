@@ -162,11 +162,9 @@ class LogbookClient:
         """统一调用 MCP 工具。自动对只读查询使用 Single-Flight 削峰与退避重试。"""
         # 只读高频操作自动参与 Single-Flight 合并 (统一支持 0.8.0 核心工具只读动作)
         is_read_query = (
-            tool_name in ("record_query", "record_search", "record_stats", "logbook_brief", "message_inbox")
+            tool_name in ("record_query", "record_search", "record_stats", "logbook_brief")
             or (tool_name == "project_manage" and arguments.get("action") in ("list", "query"))
             or (tool_name == "dataset_manage" and arguments.get("action") in ("list", "query"))
-            or (tool_name == "lease_manage" and arguments.get("action") in ("query", "list"))
-            or (tool_name == "group_manage" and arguments.get("action") in ("list_groups", "list_principals", "query"))
         )
 
         async def _do_call() -> dict[str, Any]:
@@ -258,18 +256,6 @@ class LogbookClient:
         """统计与汇总事实单据核心指标。"""
         args = {"project": project, **kwargs}
         return await self.call_tool("record_stats", args)
-
-    async def send_message(self, project: str, from_agent: str, to_agent: str, subject: str, content: str, **kwargs: Any) -> dict[str, Any]:
-        """发送站内信件。"""
-        args = {"project": project, "from_agent": from_agent, "to_agent": to_agent, "subject": subject, "content": content, **kwargs}
-        return await self.call_tool("message_send", args)
-
-    async def inbox(self, agent_name: str, project: str | None = None, unread_only: bool = True) -> dict[str, Any]:
-        """查收信箱。"""
-        args = {"agent_name": agent_name, "unread_only": unread_only}
-        if project:
-            args["project"] = project
-        return await self.call_tool("message_inbox", args)
 
     async def list_projects(self) -> dict[str, Any]:
         """列出所有已注册项目空间。"""

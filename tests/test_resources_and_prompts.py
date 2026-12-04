@@ -12,9 +12,7 @@ from datetime import datetime, timezone
 from logbook.mcp_server import (
     get_active_tasks_resource,
     get_open_waitings_resource,
-    get_active_leases_resource,
     get_recent_researches_resource,
-    get_mailbox_summary_resource,
     get_projects_resource,
     get_engineering_rules_resource,
     get_schema_fields_resource,
@@ -23,7 +21,7 @@ from logbook.mcp_server import (
     prompt_conduct_research,
     prompt_agent_collaborate,
 )
-from logbook.models import FileLease, DataRecord
+from logbook.models import DataRecord
 
 
 # =============================================================================
@@ -73,33 +71,6 @@ def test_existing_prompts_intact():
 # =============================================================================
 # 二、 MCP Resources 只读上下文直挂测试
 # =============================================================================
-
-@pytest.mark.asyncio
-async def test_get_active_leases_resource_empty_and_populated():
-    """测试活跃租约看板只读挂载 (logbook://{project}/leases/active)。"""
-    with patch("logbook.mcp_server.validate_and_negotiate_project", new=AsyncMock(return_value="bpfio/logbook")):
-        # 1. 空租约场景
-        with patch("logbook.mcp_server.db.query_file_leases", new=AsyncMock(return_value=[])):
-            out_empty = await get_active_leases_resource("bpfio/logbook")
-            assert "当前无活跃文件租约" in out_empty
-
-        # 2. 存在活跃租约场景
-        now = datetime.now(timezone.utc)
-        fake_lease = FileLease(
-            id=1,
-            project_id="bpfio/logbook",
-            agent_name="codebuddy",
-            agent_ip="192.0.2.1",
-            file_path="src/logbook/db.py",
-            lease_expires_at=now,
-            created_at=now
-        )
-        with patch("logbook.mcp_server.db.query_file_leases", new=AsyncMock(return_value=[fake_lease])):
-            out_populated = await get_active_leases_resource("bpfio/logbook")
-            assert "# 项目 [bpfio/logbook] 活跃文件租约看板" in out_populated
-            assert "src/logbook/db.py" in out_populated
-            assert "codebuddy" in out_populated
-            assert "192.0.2.1" in out_populated
 
 
 @pytest.mark.asyncio
@@ -178,32 +149,6 @@ async def test_get_active_tasks_and_rules_resource_with_dicts():
             assert "RULE-01" in out_rules
             assert "禁止重复造轮子" in out_rules
 
-
-@pytest.mark.asyncio
-async def test_get_mailbox_summary_resource_indexes_and_hints():
-    """测试信箱未读看板直出待提取 ID 索引与引导 (logbook://{project}/mailbox/summary)。"""
-    with patch("logbook.mcp_server.validate_and_negotiate_project", new=AsyncMock(return_value="bpfio/logbook")):
-        # 1. 全已读场景
-        with patch("logbook.mcp_server.db.get_mailbox_summary", new=AsyncMock(return_value=[])):
-            out_empty = await get_mailbox_summary_resource("bpfio/logbook")
-            assert "当前信箱全部已读" in out_empty
-
-        # 2. 存在未读信件场景 (断言 #42, #41 ID 直出与 message_read 引导)
-        now = datetime.now(timezone.utc)
-        fake_summary = [
-            {
-                "to_agent": "zcode",
-                "unread_count": 2,
-                "unread_ids": [42, 41],
-                "latest_at": now
-            }
-        ]
-        with patch("logbook.mcp_server.db.get_mailbox_summary", new=AsyncMock(return_value=fake_summary)):
-            out_pop = await get_mailbox_summary_resource("bpfio/logbook")
-            assert "对讲信箱未读看板" in out_pop
-            assert "zcode" in out_pop
-            assert "#42, #41" in out_pop
-            assert "message_read(message_id=...)" in out_pop
 
 
 @pytest.mark.asyncio
