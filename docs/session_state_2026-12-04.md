@@ -572,7 +572,7 @@ ssh nas 'export PATH=$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin; \
 | `CHK-20261204-0.9.3-CLOSE` | 26421 | 0.9.3 现场复验 + 库体量口径更正 |
 | `CHK-20261204-0.9.4-PREP` | 26423 | 0.9.4 代码就绪（当时未部署） |
 | `CHK-20261204-0.9.4-DEPLOYED` | 26425 | 0.9.4 生产部署与验收 |
-| `CHK-20261204-SESSION-FINAL` | 本节写入 | 全量会话状态总归档 |
+| `CHK-20261204-SESSION-FINAL` | 26427 | 全量会话状态总归档（本节） |
 
 ### 5. 未决事项（均不阻塞）
 
