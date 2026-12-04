@@ -289,7 +289,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 版本 | `0.9.3`（本地 HEAD 见文末；迁移 01–24） |
+| 版本 | `0.9.3`（提交 `d49e623`；迁移 01–24） |
 | 生产 | `logbook:0.9.3` + `pgvector/pgvector:pg18`；postgres 限额 **256M**；restarts=0 |
 | 内存 | app 122.2MiB/512MiB、postgres 84.29MiB/256MiB（索引已建好后的稳态） |
 | 索引 | `shared.idx_records_text_trgm` 95MB；`shared.records` 总 577MB（0.9.2 时 481MB） |
