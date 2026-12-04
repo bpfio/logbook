@@ -27,6 +27,7 @@ RUN uv pip install --system \
 # Copy application source
 COPY src/ /app/src/
 COPY sql/ /app/sql/
+COPY scripts/backfill_embeddings.py /app/scripts/backfill_embeddings.py
 # 金标文件随镜像分发: SSH 白名单壳内 `logbook eval` 无需额外挂载即可产出报告
 COPY docs/golden_queries_taxbase.json /app/docs/golden_queries_taxbase.json
 
