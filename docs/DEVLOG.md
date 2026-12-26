@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (108)
+## 一、任务台账 (109)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DEPLOY-095 | closed | release | 0.9.5 生产部署：Streamable HTTP `/mcp`、安全与写入加固、精排关闭 | 本次提交 | QNAP NAS 无外网，采用 `FROM logbook:0.9.4` 离线继承依赖并覆盖 0.9.5 源码构建，镜像 ID `e4eb90bbd62c`; 备份 `backups/logbook_pre_0.9.5_20261226_1255.dump` (83MB, PGDMP) + `compose.yaml.bak_095`; `compose down/up` 双容器重建; 验收: 双容器 0.9.5/pg18 running restarts=0, 应用内存 89.51/512MiB, PG 196.9/256MiB, migrations=24/records=23724/projects=36 不变; `/health` 返回 version=0.9.5、mcp_endpoint=/mcp、transports=[streamable-http,sse]; 官方 `mcp.Client` 经 `/mcp` 列出 9 工具，`record_search.rerank.default=false`，实查“税收征管法对滞纳金”首条命中《中华人民共和国税收征收管理法》; `password_auth=False`; doctor 全绿（身份归属提示未设置属预期），`check_search_plan` PASS（gin/docno/trgm=yes），金标 recall@5=0.9231/MRR@5=0.6949 且 rerank=false; 部署后日志零 error (DEV-2026-12-26-05) |
 | L-RERANK-OFF-1226 | closed | fix | 生产复测否决默认精排，恢复默认关闭 | 本次提交 | 生产只读金标对比: `--no-rerank` recall@5=0.9231 / MRR@5=0.6949，`--rerank` (w=0.4) 0.8462 / 0.6231，负收益明确; 按用户裁决恢复 `record_search`、`run_eval`、`logbook eval` 默认关闭，仅在显式 `rerank=true`/`--rerank` 时启用; 未改精排算法与权重，生产仍为 0.9.4，未部署 (DEV-2026-12-26-04) |
 | L-RERANK-DEFAULT | closed | feat | 精排默认开启，搜索与评测路径对齐 | 本次提交 | 按用户指令将 `record_search(rerank=True)`、`run_eval(rerank=True)` 与 `logbook eval` CLI 默认值改为开启；仍支持显式 `rerank=false`/`--no-rerank`，无 `RERANK_API_KEY` 或精排失败时保留原序并回显 `rerank=false`; 新增签名默认值单测，非集成测试 **146 passed / 38 deselected**; 历史 0.8.7 实测该精排模型曾为负收益，生产启用后必须用 26 题金标复测，生产未部署 (DEV-2026-12-26-03) |
 | L-SEC-HARDEN-1226 | closed | fix | 关闭 SSH 口令认证 + 原子 upsert + Schema fail-closed + 清理 batch_upsert 提示 | 本次提交 | ① SSH 口令认证永久关闭，仅保留公钥，动态复现原缺陷后确认 configured/wrong_long/enabled/supported 全部 False; ② `db.upsert_record` 事务内按 docno/id 获取 `pg_advisory_xact_lock`，identity 查询移除 `parent_id` 条件，修复并发唯一键竞争与跨父单复用; ③ Schema 查询异常/非法 JSON/非对象均拒绝写入，批量数据库入口统一校验，5 秒 TTL 让多个 MCP 进程感知更新，校验复用写入事务连接避免连接池死锁; ④ 3 处 `batch_upsert` 死提示改为 `record_upsert(dataset_code='sys_batch')`; 非集成单测 **145 passed / 38 deselected**，新增 PG 集成用例待门禁环境实跑，生产未部署 (DEV-2026-12-26-02) |
@@ -200,6 +201,23 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-26-05] 0.9.5 生产部署 — ✅ 闭环
+
+**部署内容**: Streamable HTTP `/mcp` 与旧版 `/sse` 并存，SSH 口令认证永久关闭，单条 upsert 事务锁与身份修复，Schema 校验 fail-closed + 批量数据库层覆盖 + 5 秒跨进程 TTL，批次错误提示修复，精排保持默认关闭。
+
+**构建与备份**: NAS 无法访问外网，使用现有 `logbook:0.9.4` 作为离线基础镜像，仅覆盖 0.9.5 的 `src/`、`sql/`、向量补齐脚本和金标文件构建 `logbook:0.9.5`。切换前完成 83MB `PGDMP` 备份与 Compose 备份，无数据库迁移。
+
+**验收证据**:
+- 双容器 `running`、`restarts=0`，应用版本 `0.9.5`，迁移 24、记录 23,724、项目 36 均与部署前一致。
+- `/health` 返回 `mcp_endpoint=/mcp` 与 `transports=["streamable-http","sse"]`。
+- 官方 `mcp.Client` 通过 Streamable HTTP 列出 9 个工具，`record_search.rerank` 默认 `false`，实际查询成功并命中正确法规。
+- doctor 全绿，三索引检索计划 PASS，26 题金标 `recall@5=0.9231 / MRR@5=0.6949`，`rerank=false`。
+- 应用 89.51/512MiB，PostgreSQL 196.9/256MiB，部署后日志无 error/traceback。
+
+**回滚**: 恢复 `compose.yaml.bak_095` 或将镜像改回 `logbook:0.9.4`，执行 `down/up`。旧镜像保留，无数据回滚动作。
 
 ---
 
