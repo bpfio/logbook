@@ -907,7 +907,13 @@ async def record_upsert(
                 proj, b_id
             )
         if not hit:
-            return tool_error("INVALID_ARGUMENT", f"批次 [{b_id}] 在项目 [{proj}] 的批次表中不存在！必须先通过 batch_upsert 建立批次主档后方可关联单据。", tool="record_upsert")
+            return tool_error(
+                "INVALID_ARGUMENT",
+                f"批次 [{b_id}] 在项目 [{proj}] 中不存在！请先调用 "
+                f"record_upsert(project='{proj}', dataset_code='sys_batch', doc_no='{b_id}', "
+                "payload={'title': '<批次标题>'}) 建立批次主档。",
+                tool="record_upsert",
+            )
 
     kwargs: dict[str, Any] = {
         "id": id,
@@ -1200,7 +1206,7 @@ async def record_search(
     fields: list[str] | None = None,
     min_score: float = 0.40,
     search_mode: str | None = "hybrid",
-    rerank: bool = False,
+    rerank: bool = True,
     aggregate_parent: bool = False,
 ) -> dict:
     """语义向量与全文混合检索事实数据单据 (支持 768 维自然语言意图理解与知识库精准召回)。
@@ -1231,8 +1237,8 @@ async def record_search(
       其余取值 ('legacy'/'semantic'/'vector'/'keyword'/'auto') 为冻结兼容态, 不再演进。
     - 返回字段 channels: 本次结果实际命中的通道集合 (vector/fulltext/exact),
       用于解释排序来源; 空数组表示候选池无命中。
-    - rerank: 可选精排开关。开启后对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
-      未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
+    - rerank: 精排开关 (缺省 true)。对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
+      显式传 false 可关闭。未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
     - aggregate_parent: 可选父单聚合。条款数据集 (tax_regulation_article) 按 payload.parent_doc_no
       合并同一部法规的多个片段, 保留最高分片段并回显 matched_chunks; 内部会先放大候选池再截断。
       注意: 该模式下 offset 作用于聚合前的片段池, 翻页请在聚合结果上自行切片。
@@ -1350,7 +1356,8 @@ async def records_bulk_upsert(
     - batch_id: 可选。导入批次号 (缺省自动生成 'batch_YYYYMMDD_...')。
     - with_embedding: 可选。是否同步生成 768 维语义向量 (缺省 False；5000 条大数据量建议先快速入库再离线向量化)。
 
-    最佳实践注记: 若传入自定义 batch_id 并计划与 tasks 表关联，请确保预先通过 batch_upsert 建立批次主键，避免 tasks.batch_id 产生外键约束阻断或形成孤儿批次。
+    最佳实践注记: 若传入自定义 batch_id，请先调用 record_upsert 写入 sys_batch
+    并设置 payload.title，建立批次主档后再关联单据。
     """
     try:
         proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=allow_cross_project)
@@ -1385,7 +1392,9 @@ async def records_bulk_upsert(
                 missing_str = ", ".join(sorted(missing))
                 return tool_error(
                     "INVALID_ARGUMENT",
-                    f"批次 [{missing_str}] 在项目 [{proj}] 的批次表中不存在！必须先通过 batch_upsert 建立批次主档后方可关联单据。",
+                    f"批次 [{missing_str}] 在项目 [{proj}] 中不存在！请先调用 "
+                    f"record_upsert(project='{proj}', dataset_code='sys_batch', "
+                    "doc_no='<批次号>', payload={'title': '<批次标题>'}) 建立批次主档。",
                     tool="records_bulk_upsert",
                 )
 

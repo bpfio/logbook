@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+### Added
+- 官方 MCP SDK Streamable HTTP 入口，默认挂载 `/mcp`，与旧版 `/sse` 共存于同一 HTTP 服务。
+  路径可通过 `LOGBOOK_STREAMABLE_HTTP_PATH` 修改，`/health` 同时回显两种传输端点。
+
+### Changed
+- `record_search`、`logbook eval` 及 `run_eval()` 默认启用精排。显式传
+  `rerank=false` 或 `--no-rerank` 可关闭，未配置 `RERANK_API_KEY` 或精排失败时保留原顺序。
+
+### Security
+- SSH 口令认证永久关闭并只保留公钥认证。遗留的 `SSH_ENABLE_PASSWORD_AUTH`、
+  `SSH_PASSWORD` 配置即使存在也不会生效。
+
+### Fixed
+- 单条事实写入改为事务内 advisory lock 串行化，`doc_no` 身份判断不再错误包含 `parent_id`，
+  修复并发 upsert 唯一键竞争和同单号跨父单更新失败。
+- Payload Schema 校验改为失败关闭，批量数据库写入统一校验，Schema 缓存增加 5 秒 TTL
+  以感知其他 MCP 进程的 Schema 更新。
+- 批次不存在时的工具提示改为当前可执行的 `record_upsert(sys_batch)` 流程，移除对已删除
+  `batch_upsert` 工具的引用。
+
 ## [0.9.4] - 2026-12-04
 
 ### Added

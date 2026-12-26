@@ -52,10 +52,11 @@ docker logs --tail 20 logbook-app   # 验证: 无 traceback，DB 连接正常
 
 ### SSH 认证与多 Agent 身份
 
-- 默认关闭口令认证；缺少有效公钥时应用容器拒绝绑定 SSH 端口。
+- SSH 口令认证已永久关闭；即使遗留 `SSH_ENABLE_PASSWORD_AUTH` 或 `SSH_PASSWORD` 配置也不会生效。
+- 缺少有效公钥时应用容器拒绝绑定 SSH 端口，只能使用公钥认证。
 - 默认 principal `sysadmin` 映射到 `LOGBOOK_DEFAULT_AGENT_ID`，不得把该变量视为口令。
 - 多 Agent 使用独立 SSH principal，并分别放置 `<SSH_AGENT_KEYS_ROOT>/<principal>/authorized_keys`。
-- 严禁启用 `logbook` 等已知默认口令；确需口令认证时显式设置 `SSH_ENABLE_PASSWORD_AUTH=1` 且口令不少于 16 字符。
+- 不得配置 SSH 口令认证，所有客户端必须使用已授权公钥。
 
 ## 4. SQL 迁移（有迁移的波次）
 

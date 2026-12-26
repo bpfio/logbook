@@ -106,7 +106,7 @@ Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面
 * `record_upsert(project, dataset_code, doc_no, payload, ...)`：原子登记/更新业务事实单据（数据集 JSON Schema 契约：必填字段与类型约束；自动生成 768 维语义向量）
 * `records_bulk_upsert(project, records)`：单事务批量原子入库（复合键 `(dataset_code, doc_no)` 幂等更新）
 * `record_query(project, dataset_code, status, doc_no, ...)`：结构化多维事实查询（支持状态数组、时间范围、金额范围与字段投影）
-* `record_search(project, query, dataset_code, limit, min_score, search_mode, aggregate_parent)`：768 维向量 + 全文双通道检索；`search_mode` 缺省为 `hybrid`（RRF 融合；文号精确命中单独加权至首位，空格分隔的关键词走子串 OR），可选 `legacy`（向量优先）/`semantic`/`fulltext`；`aggregate_parent=true` 时条款结果按父法规聚合（保留最高分片段并回显命中片数）；响应回显 `search_mode`、`embedding_source`、`aggregated`
+* `record_search(project, query, dataset_code, limit, min_score, search_mode, rerank, aggregate_parent)`：768 维向量 + 全文双通道检索；`search_mode` 缺省为 `hybrid`（RRF 融合；文号精确命中单独加权至首位，空格分隔的关键词走子串 OR），可选 `legacy`（向量优先）/`semantic`/`fulltext`；`rerank` 缺省开启，未配置 `RERANK_API_KEY` 或调用失败时保留原序并回显 `rerank=false`，传 `false` 可关闭；`aggregate_parent=true` 时条款结果按父法规聚合（保留最高分片段并回显命中片数）；响应回显 `search_mode`、`embedding_source`、`rerank`、`aggregated`
 * `record_stats(project, dataset_code, status, ...)`：单表直查条件聚合统计（总数、总金额、状态分布等，时延 ~3ms）
 
 ### 2. 元数据字典与项目治理
@@ -204,10 +204,15 @@ docker compose up -d
 }
 ```
 
-#### 方式 C：FastMCP 原生 HTTP / SSE 监听
-容器默认暴露 `8000` 端口提供标准 SSE 传输：
-* SSE 端点：`http://<your-server-ip>:8000/sse`
+#### 方式 C：Streamable HTTP 与旧版 SSE 监听
+HTTP 服务默认关闭并仅监听回环地址。设置 `LOGBOOK_ENABLE_SSE=1` 后，同一端口同时提供
+Streamable HTTP 与旧版 SSE 两种传输：
+* Streamable HTTP 端点：`http://<your-server-ip>:8000/mcp` (默认路径，可用 `LOGBOOK_STREAMABLE_HTTP_PATH` 修改)
+* 旧版 SSE 端点：`http://<your-server-ip>:8000/sse`
 * 探针端点：`http://<your-server-ip>:8000/health`
+
+Codex 0.180.0 等仅支持 Streamable HTTP 的客户端应直接配置 `http://<your-server-ip>:8000/mcp`。
+HTTP 入口本身不带认证，远程暴露时必须置于可信网络、反向代理认证或 TLS 访问控制之后。
 
 ### 3. 向量嵌入模型配置 (真向量优先, 失败显式降级)
 

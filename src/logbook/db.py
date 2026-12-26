@@ -785,91 +785,164 @@ class Database:
                 ON CONFLICT (code) DO NOTHING;
             """, record.dataset_code)
 
-            existing_id = record.id
-            existing_row = None
-            if existing_id is None:
-                if record.doc_no and str(record.doc_no).strip():
+            async with conn.transaction():
+                clean_doc_no = record.doc_no.strip() if record.doc_no and str(record.doc_no).strip() else None
+                existing_id = record.id
+
+                # 同一事实键的写入在数据库侧串行化，覆盖多连接/多进程并发。
+                # 锁在事务结束时自动释放，不依赖进程内锁。
+                if clean_doc_no:
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"logbook:record:doc:{record.project_id}:{record.dataset_code}:{clean_doc_no}",
+                    )
+                if existing_id is not None:
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"logbook:record:id:{record.project_id}:{existing_id}",
+                    )
+
+                existing_row = None
+                if existing_id is None:
+                    if clean_doc_no:
+                        existing_row = await conn.fetchrow(
+                            """
+                            SELECT id, doc_no, payload, entity_name, amount, currency, event_date, status, batch_id, parent_id
+                            FROM shared.records
+                            WHERE project_id = $1 AND dataset_code = $2 AND doc_no = $3
+                            LIMIT 1;
+                            """,
+                            record.project_id, record.dataset_code, clean_doc_no
+                        )
+                        if existing_row:
+                            existing_id = existing_row["id"]
+                else:
                     existing_row = await conn.fetchrow(
                         """
                         SELECT id, doc_no, payload, entity_name, amount, currency, event_date, status, batch_id, parent_id
-                        FROM shared.records 
-                        WHERE project_id = $1 AND dataset_code = $2 AND doc_no = $3 
-                          AND parent_id IS NOT DISTINCT FROM $4
+                        FROM shared.records
+                        WHERE id = $1 AND project_id = $2
                         LIMIT 1;
                         """,
-                        record.project_id, record.dataset_code, record.doc_no.strip(), record.parent_id
+                        existing_id, record.project_id
                     )
-                    if existing_row:
-                        existing_id = existing_row["id"]
-            else:
-                existing_row = await conn.fetchrow(
-                    """
-                    SELECT id, doc_no, payload, entity_name, amount, currency, event_date, status, batch_id, parent_id
-                    FROM shared.records
-                    WHERE id = $1 AND project_id = $2
-                    LIMIT 1;
-                    """,
-                    existing_id, record.project_id
-                )
-                if not existing_row:
-                    raise ValueError(f"指定更新的事实记录 ID [{existing_id}] 在项目 [{record.project_id}] 中不存在！")
+                    if not existing_row:
+                        raise ValueError(f"指定更新的事实记录 ID [{existing_id}] 在项目 [{record.project_id}] 中不存在！")
 
-            is_patch = patch or getattr(record, "patch", False)
-            fields_set = getattr(record, "model_fields_set", set())
+                is_patch = patch or getattr(record, "patch", False)
+                fields_set = getattr(record, "model_fields_set", set())
 
-            if existing_id is not None and existing_row is not None:
-                final_doc_no = record.doc_no.strip() if record.doc_no and str(record.doc_no).strip() else existing_row["doc_no"]
-                final_entity_name = record.entity_name.strip() if "entity_name" in fields_set and record.entity_name and str(record.entity_name).strip() else existing_row["entity_name"]
-                final_batch_id = record.batch_id.strip() if "batch_id" in fields_set and record.batch_id and str(record.batch_id).strip() else existing_row["batch_id"]
-                final_parent_id = record.parent_id if "parent_id" in fields_set else existing_row["parent_id"]
+                if existing_id is not None and existing_row is not None:
+                    final_doc_no = record.doc_no.strip() if record.doc_no and str(record.doc_no).strip() else existing_row["doc_no"]
+                    final_entity_name = record.entity_name.strip() if "entity_name" in fields_set and record.entity_name and str(record.entity_name).strip() else existing_row["entity_name"]
+                    final_batch_id = record.batch_id.strip() if "batch_id" in fields_set and record.batch_id and str(record.batch_id).strip() else existing_row["batch_id"]
+                    final_parent_id = record.parent_id if "parent_id" in fields_set else existing_row["parent_id"]
 
-                if is_patch:
-                    final_status = record.status if "status" in fields_set else existing_row["status"]
-                    final_amount = record.amount if "amount" in fields_set else existing_row["amount"]
-                    final_currency = record.currency if "currency" in fields_set else existing_row["currency"]
-                    final_ev_date = ev_date if "event_date" in fields_set else existing_row["event_date"]
+                    if is_patch:
+                        final_status = record.status if "status" in fields_set else existing_row["status"]
+                        final_amount = record.amount if "amount" in fields_set else existing_row["amount"]
+                        final_currency = record.currency if "currency" in fields_set else existing_row["currency"]
+                        final_ev_date = ev_date if "event_date" in fields_set else existing_row["event_date"]
 
-                    old_p = existing_row["payload"]
-                    if isinstance(old_p, str):
-                        try:
-                            old_p = json.loads(old_p)
-                        except Exception:
+                        old_p = existing_row["payload"]
+                        if isinstance(old_p, str):
+                            try:
+                                old_p = json.loads(old_p)
+                            except Exception:
+                                old_p = {}
+                        elif not isinstance(old_p, dict):
                             old_p = {}
-                    elif not isinstance(old_p, dict):
-                        old_p = {}
-                    final_payload = {**old_p, **(record.payload or {})}
-                else:
-                    final_status = record.status
-                    final_amount = record.amount
-                    final_currency = record.currency
-                    final_ev_date = ev_date
-                    final_payload = record.payload or {}
-                # F-SCHEMA-GAP: patch / 全量覆盖 / 新增三条写入路径统一执行契约校验
-                from logbook.engine import fact_engine
-                await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
+                        final_payload = {**old_p, **(record.payload or {})}
+                    else:
+                        final_status = record.status
+                        final_amount = record.amount
+                        final_currency = record.currency
+                        final_ev_date = ev_date
+                        final_payload = record.payload or {}
+                    # F-SCHEMA-GAP: patch / 全量覆盖 / 新增三条写入路径统一执行契约校验
+                    from logbook.engine import fact_engine
+                    await fact_engine.validate_payload_schema(
+                        record.dataset_code, final_payload, conn=conn
+                    )
 
-                update_sql = """
-                    UPDATE shared.records
-                    SET dataset_code = $2,
-                        parent_id = $3,
-                        batch_id = $4,
-                        doc_no = $5,
-                        entity_name = $6,
-                        amount = $7,
-                        currency = $8,
-                        event_date = $9,
-                        status = $10,
-                        payload = $11::jsonb,
-                        embedding = COALESCE($12::vector, shared.records.embedding),
-                        updated_at = NOW()
-                    WHERE id = $1 AND project_id = $13
+                    update_sql = """
+                        UPDATE shared.records
+                        SET dataset_code = $2,
+                            parent_id = $3,
+                            batch_id = $4,
+                            doc_no = $5,
+                            entity_name = $6,
+                            amount = $7,
+                            currency = $8,
+                            event_date = $9,
+                            status = $10,
+                            payload = $11::jsonb,
+                            embedding = COALESCE($12::vector, shared.records.embedding),
+                            updated_at = NOW()
+                        WHERE id = $1 AND project_id = $13
+                    RETURNING id, project_id, dataset_code, parent_id, batch_id,
+                              doc_no, entity_name, amount, currency, event_date,
+                              status, payload, created_at, updated_at;
+                    """
+                    res = await conn.fetchrow(
+                        update_sql,
+                        existing_id,
+                        record.dataset_code,
+                        final_parent_id,
+                        final_batch_id,
+                        final_doc_no,
+                        final_entity_name,
+                        final_amount,
+                        final_currency,
+                        final_ev_date,
+                        final_status,
+                        json.dumps(final_payload, ensure_ascii=False),
+                        vec_literal,
+                        record.project_id,
+                    )
+                    if res:
+                        d = dict(res)
+                        if isinstance(d.get("payload"), str):
+                            d["payload"] = json.loads(d["payload"])
+                        return d
+
+                # 新增插入分支
+                if not clean_doc_no:
+                    raise ValueError("新增事实单据必须提供有效 doc_no 单据号！")
+
+                final_doc_no = clean_doc_no
+                final_status = record.status or "recorded"
+                final_amount = record.amount if record.amount is not None else Decimal("0.0000")
+                final_currency = record.currency or "CNY"
+                final_ev_date = ev_date or date.today()
+                final_entity_name = record.entity_name.strip() if record.entity_name else None
+                final_batch_id = record.batch_id.strip() if record.batch_id else None
+                final_parent_id = record.parent_id
+                final_payload = record.payload or {}
+
+                # F-SCHEMA-GAP: 新增 (含无既有单可合并的 patch) 同样执行契约校验
+                from logbook.engine import fact_engine
+                await fact_engine.validate_payload_schema(
+                    record.dataset_code, final_payload, conn=conn
+                )
+
+                insert_sql = """
+                    INSERT INTO shared.records (
+                        project_id, dataset_code, parent_id, batch_id,
+                        doc_no, entity_name, amount, currency, event_date,
+                        status, payload, embedding, created_at, updated_at
+                    ) VALUES (
+                        $1, $2, $3, $4,
+                        $5, $6, $7, $8, $9,
+                        $10, $11::jsonb, $12::vector, $13, $14
+                    )
                     RETURNING id, project_id, dataset_code, parent_id, batch_id,
                               doc_no, entity_name, amount, currency, event_date,
                               status, payload, created_at, updated_at;
                 """
                 res = await conn.fetchrow(
-                    update_sql,
-                    existing_id,
+                    insert_sql,
+                    record.project_id,
                     record.dataset_code,
                     final_parent_id,
                     final_batch_id,
@@ -881,67 +954,13 @@ class Database:
                     final_status,
                     json.dumps(final_payload, ensure_ascii=False),
                     vec_literal,
-                    record.project_id,
+                    record.created_at,
+                    record.updated_at,
                 )
-                if res:
-                    d = dict(res)
-                    if isinstance(d.get("payload"), str):
-                        d["payload"] = json.loads(d["payload"])
-                    return d
-
-            # 新增插入分支
-            if not record.doc_no or not str(record.doc_no).strip():
-                raise ValueError("新增事实单据必须提供有效 doc_no 单据号！")
-
-            final_doc_no = record.doc_no.strip()
-            final_status = record.status or "recorded"
-            final_amount = record.amount if record.amount is not None else Decimal("0.0000")
-            final_currency = record.currency or "CNY"
-            final_ev_date = ev_date or date.today()
-            final_entity_name = record.entity_name.strip() if record.entity_name else None
-            final_batch_id = record.batch_id.strip() if record.batch_id else None
-            final_parent_id = record.parent_id
-            final_payload = record.payload or {}
-
-            # F-SCHEMA-GAP: 新增 (含无既有单可合并的 patch) 同样执行契约校验
-            from logbook.engine import fact_engine
-            await fact_engine.validate_payload_schema(record.dataset_code, final_payload)
-
-            insert_sql = """
-                INSERT INTO shared.records (
-                    project_id, dataset_code, parent_id, batch_id,
-                    doc_no, entity_name, amount, currency, event_date,
-                    status, payload, embedding, created_at, updated_at
-                ) VALUES (
-                    $1, $2, $3, $4,
-                    $5, $6, $7, $8, $9,
-                    $10, $11::jsonb, $12::vector, $13, $14
-                )
-                RETURNING id, project_id, dataset_code, parent_id, batch_id,
-                          doc_no, entity_name, amount, currency, event_date,
-                          status, payload, created_at, updated_at;
-            """
-            res = await conn.fetchrow(
-                insert_sql,
-                record.project_id,
-                record.dataset_code,
-                final_parent_id,
-                final_batch_id,
-                final_doc_no,
-                final_entity_name,
-                final_amount,
-                final_currency,
-                final_ev_date,
-                final_status,
-                json.dumps(final_payload, ensure_ascii=False),
-                vec_literal,
-                record.created_at,
-                record.updated_at,
-            )
-            d = dict(res)
-            if isinstance(d.get("payload"), str):
-                d["payload"] = json.loads(d["payload"])
-            return d
+                d = dict(res)
+                if isinstance(d.get("payload"), str):
+                    d["payload"] = json.loads(d["payload"])
+                return d
 
     async def bulk_import_records(self, records: list[DataRecord]) -> int:
         """批量导入通用事实数据行 (事务内批处理)。返回成功入库条数。"""
@@ -1020,6 +1039,13 @@ class Database:
                         VALUES ($1, $1, 'custom', '[]'::jsonb)
                         ON CONFLICT (code) DO NOTHING;
                     """, code)
+
+                # 与单条写入使用同一数据库层契约校验，任何一条非法即整批回滚。
+                from logbook.engine import fact_engine
+                for r in actual_records:
+                    await fact_engine.validate_payload_schema(
+                        r.dataset_code, r.payload or {}, conn=conn
+                    )
 
                 proj = actual_records[0].project_id
                 dataset_codes = list({r.dataset_code for r in actual_records})

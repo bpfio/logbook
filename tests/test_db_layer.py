@@ -4,6 +4,7 @@
 所有写入均使用 l_a1_probe 项目隔离，收尾清理。
 """
 
+import asyncio
 import pytest
 from decimal import Decimal
 from logbook.db import db, MAX_LIMIT
@@ -59,6 +60,55 @@ async def test_record_upsert_dedup_actions():
     row = rows[0]
     payload = row["payload"] if isinstance(row, dict) else row.payload
     assert payload["problem"] == "p2-changed"
+
+
+@pytest.mark.asyncio
+async def test_record_upsert_same_doc_no_ignores_different_parent_id_in_lookup():
+    """同名单据身份由 (project,dataset,doc_no) 决定，parent_id 只作为更新字段。"""
+    await _cleanup()
+    parent1 = await db.upsert_record(DataRecord(
+        project_id=PROJ, dataset_code="l_a1_parent", doc_no="PARENT-1",
+        payload={"title": "parent-1"},
+    ))
+    parent2 = await db.upsert_record(DataRecord(
+        project_id=PROJ, dataset_code="l_a1_parent", doc_no="PARENT-2",
+        payload={"title": "parent-2"},
+    ))
+    child = await db.upsert_record(DataRecord(
+        project_id=PROJ, dataset_code="l_a1_child", doc_no="CHILD-1",
+        parent_id=parent1["id"], payload={"value": 1},
+    ))
+    updated = await db.upsert_record(DataRecord(
+        project_id=PROJ, dataset_code="l_a1_child", doc_no="CHILD-1",
+        parent_id=parent2["id"], payload={"value": 2},
+    ))
+    assert updated["id"] == child["id"]
+    assert updated["parent_id"] == parent2["id"]
+    rows = await db.query_records(PROJ, dataset_code="l_a1_child", doc_no="CHILD-1")
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_record_upsert_concurrent_same_doc_no_is_serialized():
+    """多连接并发写同一事实键必须收敛为一行，而不是竞争插入抛唯一键冲突。"""
+    await _cleanup()
+    records = [
+        DataRecord(
+            project_id=PROJ, dataset_code="sys_devlog", doc_no="DEV-RACE",
+            payload={
+                "title": "并发幂等",
+                "problem": f"p-{i}",
+                "root_cause": "r",
+                "solution": "s",
+                "evidence": "e",
+            },
+        )
+        for i in range(12)
+    ]
+    results = await asyncio.gather(*(db.upsert_record(r) for r in records))
+    assert len({r["id"] for r in results}) == 1
+    rows = await db.query_records(PROJ, dataset_code="sys_devlog", doc_no="DEV-RACE")
+    assert len(rows) == 1
 
 
 @pytest.mark.asyncio

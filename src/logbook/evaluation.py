@@ -206,7 +206,7 @@ async def run_eval(
     min_score: float | None = None,
     threshold: float = 0.4,
     search_mode: str | None = None,
-    rerank: bool = False,
+    rerank: bool = True,
     embed: EmbedFn | None = None,
 ) -> dict[str, Any]:
     """执行金标评测。embed 可注入 (测试用), 默认走真实嵌入网关。"""

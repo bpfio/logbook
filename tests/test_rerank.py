@@ -1,13 +1,22 @@
 """精排通道单元测试 (不触网, 不读密钥)。"""
 
+import inspect
+
 import httpx
 import pytest
 
+from logbook.evaluation import run_eval
+from logbook.mcp_server import record_search
 from logbook.rerank import rerank_texts
 
 
 def _client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def test_rerank_is_enabled_by_default_in_search_and_eval():
+    assert inspect.signature(record_search).parameters["rerank"].default is True
+    assert inspect.signature(run_eval).parameters["rerank"].default is True
 
 
 @pytest.mark.asyncio

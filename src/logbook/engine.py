@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Any, Literal
@@ -43,41 +45,81 @@ class FactEngine:
     def __init__(self, database: Database):
         self.db = database
         self._schema_cache: dict[str, dict[str, Any] | None] = {}
+        self._schema_cache_loaded_at: dict[str, float] = {}
 
     def invalidate_schema_cache(self, dataset_code: str | None = None) -> None:
         """清空指定数据集或全量 Schema 内存缓存 (OPT-02)。"""
         if not hasattr(self, "_schema_cache"):
             self._schema_cache = {}
+        if not hasattr(self, "_schema_cache_loaded_at"):
+            self._schema_cache_loaded_at = {}
         if dataset_code:
             self._schema_cache.pop(dataset_code, None)
+            self._schema_cache_loaded_at.pop(dataset_code, None)
         else:
             self._schema_cache.clear()
+            self._schema_cache_loaded_at.clear()
 
-    async def validate_payload_schema(self, dataset_code: str, payload: dict[str, Any]) -> None:
+    async def validate_payload_schema(
+        self,
+        dataset_code: str,
+        payload: dict[str, Any],
+        conn: Any | None = None,
+    ) -> None:
         """声明式校验 payload 是否符合该数据集在 shared.datasets 中的 json_schema 契约规范。"""
         if not dataset_code or not isinstance(payload, dict):
             return
-        
+
         if not hasattr(self, "_schema_cache"):
             self._schema_cache: dict[str, dict[str, Any] | None] = {}
-        
-        schema = self._schema_cache.get(dataset_code)
-        if schema is None and dataset_code not in self._schema_cache:
-            try:
+        if not hasattr(self, "_schema_cache_loaded_at"):
+            self._schema_cache_loaded_at = {}
+
+        try:
+            cache_ttl = max(0.0, float(os.getenv("LOGBOOK_SCHEMA_CACHE_TTL", "5")))
+        except ValueError:
+            cache_ttl = 5.0
+        now = time.monotonic()
+        loaded_at = self._schema_cache_loaded_at.get(dataset_code)
+        cache_fresh = (
+            dataset_code in self._schema_cache
+            and (loaded_at is None or now - loaded_at < cache_ttl)
+        )
+
+        if cache_fresh:
+            schema = self._schema_cache.get(dataset_code)
+        else:
+            sql = "SELECT json_schema FROM shared.datasets WHERE code = $1 LIMIT 1;"
+            if conn is not None:
+                val = await conn.fetchval(sql, dataset_code)
+            else:
                 await self.db.connect()
-                async with self.db._pool.acquire() as conn:
-                    val = await conn.fetchval(
-                        "SELECT json_schema FROM shared.datasets WHERE code = $1 LIMIT 1;",
-                        dataset_code
-                    )
-                    if val:
-                        schema = val if isinstance(val, dict) else json.loads(val)
-                # 仅在数据库成功查询后写入缓存 (OPT-30: 消除负向缓存污染)
-                self._schema_cache[dataset_code] = schema
-            except Exception as e:
-                logger.warning("Failed to query json_schema for dataset %s: %s", dataset_code, e)
+                async with self.db._pool.acquire() as pooled_conn:
+                    val = await pooled_conn.fetchval(sql, dataset_code)
+
+            if val is None:
                 schema = None
-        
+            elif isinstance(val, dict):
+                schema = val
+            elif isinstance(val, str):
+                try:
+                    schema = json.loads(val)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"数据集 [{dataset_code}] 的 json_schema 不是合法 JSON，拒绝写入！"
+                    ) from exc
+            else:
+                raise ValueError(
+                    f"数据集 [{dataset_code}] 的 json_schema 类型非法，拒绝写入！"
+                )
+
+            if schema is not None and not isinstance(schema, dict):
+                raise ValueError(
+                    f"数据集 [{dataset_code}] 的 json_schema 必须为对象，拒绝写入！"
+                )
+            self._schema_cache[dataset_code] = schema
+            self._schema_cache_loaded_at[dataset_code] = now
+
         if not schema:
             return
 

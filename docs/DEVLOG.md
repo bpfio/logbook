@@ -9,10 +9,13 @@
 
 ---
 
-## 一、任务台账 (104)
+## 一、任务台账 (107)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-RERANK-DEFAULT | closed | feat | 精排默认开启，搜索与评测路径对齐 | 本次提交 | 按用户指令将 `record_search(rerank=True)`、`run_eval(rerank=True)` 与 `logbook eval` CLI 默认值改为开启；仍支持显式 `rerank=false`/`--no-rerank`，无 `RERANK_API_KEY` 或精排失败时保留原序并回显 `rerank=false`; 新增签名默认值单测，非集成测试 **146 passed / 38 deselected**; 历史 0.8.7 实测该精排模型曾为负收益，生产启用后必须用 26 题金标复测，生产未部署 (DEV-2026-12-26-03) |
+| L-SEC-HARDEN-1226 | closed | fix | 关闭 SSH 口令认证 + 原子 upsert + Schema fail-closed + 清理 batch_upsert 提示 | 本次提交 | ① SSH 口令认证永久关闭，仅保留公钥，动态复现原缺陷后确认 configured/wrong_long/enabled/supported 全部 False; ② `db.upsert_record` 事务内按 docno/id 获取 `pg_advisory_xact_lock`，identity 查询移除 `parent_id` 条件，修复并发唯一键竞争与跨父单复用; ③ Schema 查询异常/非法 JSON/非对象均拒绝写入，批量数据库入口统一校验，5 秒 TTL 让多个 MCP 进程感知更新，校验复用写入事务连接避免连接池死锁; ④ 3 处 `batch_upsert` 死提示改为 `record_upsert(dataset_code='sys_batch')`; 非集成单测 **145 passed / 38 deselected**，新增 PG 集成用例待门禁环境实跑，生产未部署 (DEV-2026-12-26-02) |
+| L-HTTP-STREAMABLE | closed | feat | Streamable HTTP `/mcp` 端点，与旧版 SSE 并行 | 本次提交 | 基于锁定的官方 `mcp 2.3.0` `streamable_http_app()` 增加默认 `/mcp`，与 `/sse`、`/rpc`、`/health` 共用同一 HTTP 服务与端口，路径可由 `LOGBOOK_STREAMABLE_HTTP_PATH` 修改; 直接 `initialize` 握手与官方 `mcp.Client("http://127.0.0.1:<port>/mcp")` 均通过，客户端列出 9 工具，serverInfo=`logbook-mcp-server 0.9.4`; 新增 3 项单测全绿; 未改变 `mcp 2.3.0` 锁定版本，生产尚未部署 (DEV-2026-12-26-01) |
 | L-STATE-1204I | closed | docs | 稳定性终验 + 开源体检（裁决不开源） | 本次提交 | 只读复验, 未改代码/数据/容器: 两容器 `RestartCount=0` (StartedAt 12:39:37/12:39:39), app 92.91MiB/512M, pg 189.6MiB/256M, 20 分钟日志 112 行零错误, records 23,520, 连接 8 idle+1 active; doctor 全绿 (时钟 +0.018s / PG 18.6+pgvector / tsv 23,520 / trgm 命中 / spark_maas 768 维 542ms); 门禁 `gin/docno/trgm=yes` PASS (matched=108); 金标 26 题 **0.9231/0.6949 零失败** (11.6s); 端口 22/8000/5432 `connect_ex=0`; 真实客户端路径 `ssh logbook mcp` → `logbook-mcp-server v0.9.4` 9 工具, 三查询首条全中 (财税〔2019〕13号 555ms exact+fulltext+vector / 小微企业 增值税 免税 527ms trgm+vector / 税收征管法对滞纳金 371ms title+vector); **两处纠错**: ① MCP 入口是 `ssh logbook mcp`(192.168.1.68), `ssh nas mcp` 错误 (`nas` 是群晖 sh, 无 mcp 命令) ② 容器内用 SDK 起 stdio 子进程须传 `env=dict(os.environ)`, 否则丢 `PYTHONPATH=/app/src` 报 ModuleNotFoundError; **开源体检**: `bpfio/logbook` 实为 public+Apache-2.0 (created 2026-10-07), 干净面 = 工作区 clean / 139 文件 / 808 blob 密钥 0 命中 / .env+pgdata+dump 全 ignore / .git 18MB / 138 单测通过, 敞口 = 主机指纹 37+18 处 / brix 150 处含 1,330 行一次性脚本 / AGENTS.md 个人规则 / `README.md:171` 内存 ~100MB 与实测 282MiB 不符; 用户裁决 **不开源, 维持现状**; 检查点 `CHK-20261204-STABLE-CLOSE` (id 26429) + 手记 `logbook-20261204-stability-opensource` (id 26430) (DEV-2026-12-04-19) |
 | L-STATE-1204H | closed | docs | 全量会话状态总归档（0.9.4 收尾定版） | 本次提交 | `docs/session_state_2026-12-04.md` 第十九节: 权威状态 (0.9.4 / 迁移 24 / 5 通道 / 9 工具 / 两容器 RestartCount=0 / app 92.91MiB-512M / pg 189MiB-256M / records 23,518)、本次会话跨度 (0.9.2 → 0.9.3 → 0.9.4 部署)、两条技术结论 (字符 n-gram 否决 0.7308 / 简称归一 0.9231 且热态 60ms)、七个检查点全集 (26418/26419/26420/26421/26423/26425 + 本节)、六条未决 (含 **新增观察项 postgres 189MiB/256M 若 >230MiB 抬到 384M**)、运维三连命令与回滚路径、交接判据 (金标 ≥0.92 / 门禁 6/6 / doctor 全绿); 执行 `gate.sh` 未涉及代码变更, 远端 main=`512a6a8` (DEV-2026-12-04-18) |
 | L-DEPLOY-094 | closed | release | 生产部署 0.9.4：法规简称归一标题通道上线，金标 0.9231/0.6949 | 本次提交 | 备份 `logbook_pre_0.9.4_20261204_1238.dump`(83MB, PGDMP 头校验) + `compose.yaml.bak_094` → 本地构建 `logbook:0.9.4`(344MB, 镜像内断言版本/`law_name_variants`/权重 2.5) → `docker save \| ssh nas docker load` → 切镜像 → `compose down/up` 双容器重建 (`adopted=[] applied=[]`, 无新迁移); 验收: 两容器 `RestartCount=0` (app 89.53MiB/512M, pg 169.2MiB/256M), doctor 全绿 (tsv 23,516 行 / trgm 索引命中 / spark_maas 768 维 510ms), `check_search_plan` → `gin/docno/trgm_index=yes` PASS, 26 题金标 **recall@5=0.9231 MRR@5=0.6949** (阈值 0.90/0.68 通过, 仅 #2/#10 失败), MCP `serverInfo.version=0.9.4` 且 `税收征管法对滞纳金怎么规定` 走 `channels=[title,vector]`; 回滚仅需镜像切回 0.9.3 + down/up, 无迁移无数据动作 (DEV-2026-12-04-17) |
@@ -196,6 +199,47 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-26-03] 精排默认开启 — ✅ 闭环
+
+**需求**: 将精排从显式 opt-in 调整为默认路径。
+
+**解决方案**: `record_search`、`run_eval()` 与 `logbook eval` 默认 `rerank=True`。保留显式关闭入口，未配置 `RERANK_API_KEY` 或远程调用异常时维持原排序并回显 `rerank=false`。
+
+**验证证据**: 新增默认签名回归测试，非集成测试 **146 passed, 38 deselected**。历史 0.8.7 精排金标实测出现过负收益，当前环境无生产密钥，未复测线上金标。部署后应执行 `logbook eval --rerank` 与 `--no-rerank` 对比，确认 recall/MRR 不回归。生产未部署。
+
+---
+
+## [DEV-2026-12-26-02] 安全与写入一致性收口 — ✅ 闭环
+
+**故障现象**: SSH 开启口令认证后任意 16 位以上错误口令可登录; 单条 upsert 并发写同 `doc_no` 会竞争唯一索引，已有单据换 `parent_id` 后会被误判为不存在; Schema 查询异常会放行写入，批量数据库入口绕过校验且多 MCP 进程缓存不刷新; 错误提示仍要求调用已删除的 `batch_upsert`。
+
+**根因**: 口令认证只校验长度未比较配置值; upsert 采用先查后插且查询错误包含 `parent_id`; Schema 校验捕获异常后返回、缓存无有效期; 工具删除后提示文案未同步清理。
+
+**解决方案**:
+1. SSH 口令认证永久关闭，仅接受公钥; `password_auth_supported()` 与 `validate_password()` 恒为拒绝。
+2. 单条 upsert 在同一事务内获取 advisory lock 串行化同事实键并发，按 `(project, dataset, doc_no)` 识别既有记录，`parent_id` 仅作为更新字段。
+3. Schema 加载异常、非法 JSON、非对象 Schema 均 fail-closed; 单条与批量数据库入口共享校验; 校验复用当前事务连接; 缓存增加 5 秒 TTL 供其他进程刷新。
+4. 三处批次提示改为当前 `record_upsert(dataset_code='sys_batch')` 用法。
+
+**验证证据**: SSH 动态探针输出 `enabled=False / supported=False / configured=False / wrong_long=False`。全部非集成测试 **145 passed, 38 deselected**。新增 PostgreSQL 集成用例覆盖批量 Schema 拒绝、跨父单复用与 12 路并发 upsert; 当前环境无 PostgreSQL/Docker，集成用例未实跑。生产未部署。
+
+---
+
+## [DEV-2026-12-26-01] Streamable HTTP `/mcp` 入口 — ✅ 闭环
+
+**故障现象**: Codex 0.180.0 已不再支持旧版 SSE 传输，Logbook 服务只有 `/sse` 入口，客户端侧配置无法绕过。
+
+**根因**: 服务端只调用官方 SDK 的 `sse_app()`，没有注册 Streamable HTTP 路由。
+
+**解决方案**:
+1. 使用锁定依赖 `mcp 2.3.0` 的原生 `streamable_http_app()`，默认注册 `/mcp`，不另行升级 SDK。
+2. 将该应用作为宿主保留会话管理器 lifespan，再合并旧版 `/sse` 路由，使新旧传输共用同一 HTTP 端口与进程。
+3. 保留 `/rpc`、`/health`，health 增加 `mcp_endpoint` 与 `transports` 回显，默认路径可由 `LOGBOOK_STREAMABLE_HTTP_PATH` 调整。
+
+**验证证据**: `tests/test_streamable_http.py` 3 项通过，包含真实 `/mcp` `initialize` 握手、保留路由与默认路径校验。另用官方 `mcp.Client("http://127.0.0.1:<port>/mcp")` 实连，成功列出 9 个工具，返回 `logbook-mcp-server 0.9.4`。生产部署未执行。
 
 ---
 

@@ -29,7 +29,6 @@ AGENT_KEYS_ROOT = Path(
     os.getenv("SSH_AGENT_KEYS_ROOT", "/app/data/agent_keys")
 ).expanduser()
 HOST_KEY_PATH = os.getenv("SSH_HOST_KEY_PATH", "./data/host_key")
-WEAK_PASSWORDS = {"", "logbook", "password", "admin", "logbook_dev_secret"}
 PRINCIPAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
@@ -42,14 +41,8 @@ def _env_enabled(name: str, default: bool = False) -> bool:
 
 
 def password_auth_enabled() -> bool:
-    return _env_enabled("SSH_ENABLE_PASSWORD_AUTH", default=False)
-
-
-def _strong_password(password: str | None) -> bool:
-    if password is None:
-        return False
-    normalized = password.strip()
-    return len(normalized) >= 16 and normalized not in WEAK_PASSWORDS
+    """SSH 口令认证已永久关闭，仅允许公钥认证。"""
+    return False
 
 
 def _valid_key_lines(text: str) -> list[str]:
@@ -102,13 +95,6 @@ def resolve_agent_identity(username: str | None) -> str:
 
 
 def validate_ssh_authentication() -> None:
-    if password_auth_enabled():
-        if not _strong_password(os.getenv("SSH_PASSWORD")):
-            raise RuntimeError(
-                "SSH password authentication is enabled but SSH_PASSWORD is missing, weak, or a known default"
-            )
-        return
-
     key_sources = [_default_user_key_text()]
     if AGENT_KEYS_ROOT.exists():
         key_sources.extend(
@@ -146,17 +132,12 @@ class LogbookSSHServer(asyncssh.SSHServer):
         return True
 
     def password_auth_supported(self) -> bool:
-        return password_auth_enabled()
+        return False
 
     async def validate_password(self, username: str, password: str) -> bool:
-        if (
-            password_auth_enabled()
-            and username == DEFAULT_USER
-            and _strong_password(password)
-        ):
-            logger.info(f"Password authentication succeeded for '{username}'")
-            return True
-        logger.warning(f"Password authentication failed for '{username}'")
+        logger.warning(
+            f"Password authentication is permanently disabled for '{username}'"
+        )
         return False
 
     def public_key_auth_supported(self) -> bool:
@@ -491,21 +472,52 @@ async def start_ssh_server(host: str = "127.0.0.1", port: int = 22):
     return server
 
 
-async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holder: dict | None = None):
-    """启动 FastMCP SSE HTTP 服务端 (支持 /sse、/rpc 与 /health 探针，OPT-04 & OPT-08)"""
-    import uvicorn
+DEFAULT_STREAMABLE_HTTP_PATH = "/mcp"
+RESERVED_HTTP_PATHS = {"/", "/health", "/ping", "/rpc", "/call", "/sse", "/messages", "/messages/"}
+
+
+def resolve_streamable_http_path() -> str:
+    """读取并规范化 Streamable HTTP 路径，默认 /mcp。"""
+    value = os.getenv("LOGBOOK_STREAMABLE_HTTP_PATH", DEFAULT_STREAMABLE_HTTP_PATH).strip()
+    if not value:
+        value = DEFAULT_STREAMABLE_HTTP_PATH
+    if not value.startswith("/"):
+        value = f"/{value}"
+    if len(value) > 1:
+        value = value.rstrip("/")
+    if value in RESERVED_HTTP_PATHS:
+        raise ValueError(
+            f"LOGBOOK_STREAMABLE_HTTP_PATH 不能占用保留路径 {value!r}"
+        )
+    return value
+
+
+def build_http_app(host: str = "127.0.0.1"):
+    """构建同时提供 Streamable HTTP 与旧版 SSE 路由的 Starlette 应用。"""
     from starlette.responses import JSONResponse
     from starlette.routing import Route
     from logbook.mcp_server import mcp, _SERVER_VERSION
 
-    if not os.getenv("LOGBOOK_AGENT_ID"):
-        os.environ["LOGBOOK_AGENT_ID"] = os.getenv("LOGBOOK_DEFAULT_AGENT_ID", "agy")
+    streamable_path = resolve_streamable_http_path()
+    streamable_factory = getattr(mcp, "streamable_http_app", None)
+    if not callable(streamable_factory):
+        raise RuntimeError(
+            "当前 mcp SDK 不提供 streamable_http_app()，请安装 mcp>=2.3.0"
+        )
 
-    app = mcp.sse_app(
+    # Streamable HTTP 应用自带会话管理器的 lifespan，必须保留该应用作为宿主。
+    app = streamable_factory(
+        streamable_http_path=streamable_path,
+        host=host,
+    )
+
+    # 旧版 SSE 与新传输共享同一端口和进程，保留既有客户端兼容性。
+    sse_app = mcp.sse_app(
         sse_path="/sse",
         message_path="/messages/",
         host=host,
     )
+    app.routes.extend(sse_app.routes)
 
     ssl_cert = os.getenv("LOGBOOK_SSL_CERTFILE")
     ssl_key = os.getenv("LOGBOOK_SSL_KEYFILE")
@@ -516,8 +528,10 @@ async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holde
             "status": "ok",
             "service": "logbook",
             "version": _SERVER_VERSION,
-            "transport": "sse",
+            "transport": "streamable-http",
+            "transports": ["streamable-http", "sse"],
             "scheme": scheme,
+            "mcp_endpoint": streamable_path,
             "sse_endpoint": "/sse",
             "rpc_endpoint": "/rpc",
             "messages_endpoint": "/messages/",
@@ -694,6 +708,20 @@ async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holde
     app.routes.append(Route("/ping", health_endpoint))
     app.routes.append(Route("/rpc", rpc_endpoint, methods=["POST"]))
     app.routes.append(Route("/call", rpc_endpoint, methods=["POST"]))
+    return app, scheme, streamable_path
+
+
+async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holder: dict | None = None):
+    """启动同时支持 Streamable HTTP 与旧版 SSE 的 FastMCP HTTP 服务端。"""
+    import uvicorn
+
+    if not os.getenv("LOGBOOK_AGENT_ID"):
+        os.environ["LOGBOOK_AGENT_ID"] = os.getenv("LOGBOOK_DEFAULT_AGENT_ID", "agy")
+
+    app, scheme, streamable_path = build_http_app(host=host)
+
+    ssl_cert = os.getenv("LOGBOOK_SSL_CERTFILE")
+    ssl_key = os.getenv("LOGBOOK_SSL_KEYFILE")
 
     config_kwargs = {
         "host": host,
@@ -710,7 +738,10 @@ async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holde
     if server_holder is not None:
         server_holder["server"] = server
 
-    logger.info(f"Logbook FastMCP SSE Server listening on {scheme}://{host}:{port}/sse (health: /health, rpc: /rpc)")
+    logger.info(
+        f"Logbook FastMCP HTTP Server listening on {scheme}://{host}:{port}"
+        f" (streamable-http: {streamable_path}, sse: /sse, health: /health, rpc: /rpc)"
+    )
     await server.serve()
 
 
@@ -732,7 +763,7 @@ async def run_server():
     server = await start_ssh_server(host, port)
     logger.info(f"Logbook Server Ready on {host}:{port}")
 
-    # 并行拉起 FastMCP 原生 SSE HTTP 服务 (默认仅回环 127.0.0.1 监听，消除局域网裸露隐患 F-NET-8000)
+    # 并行拉起 FastMCP HTTP 服务 (Streamable HTTP /mcp + 旧版 /sse，默认仅回环监听)
     sse_enabled = _env_enabled("LOGBOOK_ENABLE_SSE", default=False)
     sse_port = int(os.getenv("LOGBOOK_SSE_PORT", "8000"))
     sse_host = os.getenv("LOGBOOK_SSE_HOST", "127.0.0.1")

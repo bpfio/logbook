@@ -10,6 +10,7 @@
 """
 
 import json
+from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 import pytest
@@ -19,6 +20,62 @@ from logbook.mcp_server import record_query, record_upsert, dataset_manage
 from logbook.models import DataRecord
 from logbook.db import db
 from logbook.engine import fact_engine
+
+
+def _attach_mock_transaction(conn):
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    conn.transaction = transaction
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_upsert_identity_ignores_parent_id_and_uses_advisory_lock():
+    existing_row = {
+        "id": 2001,
+        "doc_no": "BATCH-1",
+        "payload": {"title": "old"},
+        "entity_name": "old",
+        "amount": Decimal("0"),
+        "currency": "CNY",
+        "event_date": date(2026, 12, 26),
+        "status": "recorded",
+        "batch_id": None,
+        "parent_id": 500,
+    }
+    mock_conn = AsyncMock()
+    _attach_mock_transaction(mock_conn)
+    mock_conn.fetchrow = AsyncMock(side_effect=[
+        existing_row,
+        {"id": 2001, "payload": {"title": "new"}},
+    ])
+    mock_pool = MagicMock()
+    mock_pool.acquire.return_value.__aenter__.return_value = mock_conn
+    mock_pool.acquire.return_value.__aexit__.return_value = None
+
+    record = DataRecord(
+        project_id="test_proj",
+        dataset_code="sys_batch",
+        doc_no="BATCH-1",
+        parent_id=777,
+        payload={"title": "new"},
+    )
+    with patch.object(db, "_pool", mock_pool), \
+         patch.object(db, "ensure_datasets_and_records_schema", AsyncMock()), \
+         patch.object(fact_engine, "validate_payload_schema", AsyncMock()):
+        result = await db.upsert_record(record)
+
+    assert result["id"] == 2001
+    select_sql, *select_params = mock_conn.fetchrow.call_args_list[0].args
+    assert "parent_id IS NOT DISTINCT" not in select_sql
+    assert select_params == ["test_proj", "sys_batch", "BATCH-1"]
+    lock_calls = [
+        call.args[0] for call in mock_conn.execute.call_args_list
+        if "pg_advisory_xact_lock" in call.args[0]
+    ]
+    assert len(lock_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -170,6 +227,7 @@ async def test_record_upsert_patch_preserves_spine_and_ribs_assert_sql_args():
 
     mock_conn = AsyncMock()
     mock_conn.execute = AsyncMock()
+    _attach_mock_transaction(mock_conn)
     # 第一次 fetchrow 返回 existing_row，第二次返回 mock 执行结果
     mock_conn.fetchrow = AsyncMock(side_effect=[existing_row, {"id": 1001, "status": "closed"}])
 
@@ -272,6 +330,7 @@ async def test_record_upsert_with_id_omitting_doc_no():
 
     mock_conn = AsyncMock()
     mock_conn.execute = AsyncMock()
+    _attach_mock_transaction(mock_conn)
     mock_conn.fetchrow = AsyncMock(side_effect=[existing_row, updated_row])
 
     mock_pool = MagicMock()
