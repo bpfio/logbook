@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (109)
+## 一、任务台账 (110)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-STATE-1226 | closed | docs | 保存 0.9.5 全量会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-26.md`: 归档提交链 d023768→a1de443、Streamable HTTP、SSH 关闭、原子 upsert、Schema fail-closed、精排回退、离线构建与生产切换、9 工具 MCP 验证、金标 0.9231/0.6949、rerank 逐题诊断（先聚合后精排丢失 75 字片段上下文，片段级原型恢复第 1）、可靠性未决 7 项与回滚入口；生产 0.9.5，工作区同步 origin/main (DEV-2026-12-26-06) |
 | L-DEPLOY-095 | closed | release | 0.9.5 生产部署：Streamable HTTP `/mcp`、安全与写入加固、精排关闭 | 本次提交 | QNAP NAS 无外网，采用 `FROM logbook:0.9.4` 离线继承依赖并覆盖 0.9.5 源码构建，镜像 ID `e4eb90bbd62c`; 备份 `backups/logbook_pre_0.9.5_20261226_1255.dump` (83MB, PGDMP) + `compose.yaml.bak_095`; `compose down/up` 双容器重建; 验收: 双容器 0.9.5/pg18 running restarts=0, 应用内存 89.51/512MiB, PG 196.9/256MiB, migrations=24/records=23724/projects=36 不变; `/health` 返回 version=0.9.5、mcp_endpoint=/mcp、transports=[streamable-http,sse]; 官方 `mcp.Client` 经 `/mcp` 列出 9 工具，`record_search.rerank.default=false`，实查“税收征管法对滞纳金”首条命中《中华人民共和国税收征收管理法》; `password_auth=False`; doctor 全绿（身份归属提示未设置属预期），`check_search_plan` PASS（gin/docno/trgm=yes），金标 recall@5=0.9231/MRR@5=0.6949 且 rerank=false; 部署后日志零 error (DEV-2026-12-26-05) |
 | L-RERANK-OFF-1226 | closed | fix | 生产复测否决默认精排，恢复默认关闭 | 本次提交 | 生产只读金标对比: `--no-rerank` recall@5=0.9231 / MRR@5=0.6949，`--rerank` (w=0.4) 0.8462 / 0.6231，负收益明确; 按用户裁决恢复 `record_search`、`run_eval`、`logbook eval` 默认关闭，仅在显式 `rerank=true`/`--rerank` 时启用; 未改精排算法与权重，生产仍为 0.9.4，未部署 (DEV-2026-12-26-04) |
 | L-RERANK-DEFAULT | closed | feat | 精排默认开启，搜索与评测路径对齐 | 本次提交 | 按用户指令将 `record_search(rerank=True)`、`run_eval(rerank=True)` 与 `logbook eval` CLI 默认值改为开启；仍支持显式 `rerank=false`/`--no-rerank`，无 `RERANK_API_KEY` 或精排失败时保留原序并回显 `rerank=false`; 新增签名默认值单测，非集成测试 **146 passed / 38 deselected**; 历史 0.8.7 实测该精排模型曾为负收益，生产启用后必须用 26 题金标复测，生产未部署 (DEV-2026-12-26-03) |
@@ -201,6 +202,16 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-26-06] 保存 0.9.5 全量会话状态 — ✅ 闭环
+
+**归档**: `docs/session_state_2026-12-26.md`。
+
+**范围**: 代码提交链、Streamable HTTP 与安全加固、0.9.5 离线构建和生产部署、MCP 工具验证、金标结果、rerank 逐题诊断与片段级原型、可靠性未决事项、回滚与恢复入口。
+
+**结论**: 生产当前为 0.9.5，核心检索可靠性保持，精排默认关闭。仓库代码与部署记录已推送 `main`。
 
 ---
 
