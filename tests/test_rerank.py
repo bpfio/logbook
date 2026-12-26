@@ -14,9 +14,9 @@ def _client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def test_rerank_is_enabled_by_default_in_search_and_eval():
-    assert inspect.signature(record_search).parameters["rerank"].default is True
-    assert inspect.signature(run_eval).parameters["rerank"].default is True
+def test_rerank_is_disabled_by_default_in_search_and_eval():
+    assert inspect.signature(record_search).parameters["rerank"].default is False
+    assert inspect.signature(run_eval).parameters["rerank"].default is False
 
 
 @pytest.mark.asyncio

@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (107)
+## 一、任务台账 (108)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-RERANK-OFF-1226 | closed | fix | 生产复测否决默认精排，恢复默认关闭 | 本次提交 | 生产只读金标对比: `--no-rerank` recall@5=0.9231 / MRR@5=0.6949，`--rerank` (w=0.4) 0.8462 / 0.6231，负收益明确; 按用户裁决恢复 `record_search`、`run_eval`、`logbook eval` 默认关闭，仅在显式 `rerank=true`/`--rerank` 时启用; 未改精排算法与权重，生产仍为 0.9.4，未部署 (DEV-2026-12-26-04) |
 | L-RERANK-DEFAULT | closed | feat | 精排默认开启，搜索与评测路径对齐 | 本次提交 | 按用户指令将 `record_search(rerank=True)`、`run_eval(rerank=True)` 与 `logbook eval` CLI 默认值改为开启；仍支持显式 `rerank=false`/`--no-rerank`，无 `RERANK_API_KEY` 或精排失败时保留原序并回显 `rerank=false`; 新增签名默认值单测，非集成测试 **146 passed / 38 deselected**; 历史 0.8.7 实测该精排模型曾为负收益，生产启用后必须用 26 题金标复测，生产未部署 (DEV-2026-12-26-03) |
 | L-SEC-HARDEN-1226 | closed | fix | 关闭 SSH 口令认证 + 原子 upsert + Schema fail-closed + 清理 batch_upsert 提示 | 本次提交 | ① SSH 口令认证永久关闭，仅保留公钥，动态复现原缺陷后确认 configured/wrong_long/enabled/supported 全部 False; ② `db.upsert_record` 事务内按 docno/id 获取 `pg_advisory_xact_lock`，identity 查询移除 `parent_id` 条件，修复并发唯一键竞争与跨父单复用; ③ Schema 查询异常/非法 JSON/非对象均拒绝写入，批量数据库入口统一校验，5 秒 TTL 让多个 MCP 进程感知更新，校验复用写入事务连接避免连接池死锁; ④ 3 处 `batch_upsert` 死提示改为 `record_upsert(dataset_code='sys_batch')`; 非集成单测 **145 passed / 38 deselected**，新增 PG 集成用例待门禁环境实跑，生产未部署 (DEV-2026-12-26-02) |
 | L-HTTP-STREAMABLE | closed | feat | Streamable HTTP `/mcp` 端点，与旧版 SSE 并行 | 本次提交 | 基于锁定的官方 `mcp 2.3.0` `streamable_http_app()` 增加默认 `/mcp`，与 `/sse`、`/rpc`、`/health` 共用同一 HTTP 服务与端口，路径可由 `LOGBOOK_STREAMABLE_HTTP_PATH` 修改; 直接 `initialize` 握手与官方 `mcp.Client("http://127.0.0.1:<port>/mcp")` 均通过，客户端列出 9 工具，serverInfo=`logbook-mcp-server 0.9.4`; 新增 3 项单测全绿; 未改变 `mcp 2.3.0` 锁定版本，生产尚未部署 (DEV-2026-12-26-01) |
@@ -199,6 +200,16 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-26-04] 生产复测否决默认精排，恢复关闭 — ✅ 闭环
+
+**评估依据**: NAS `192.168.1.33` 生产 0.9.4 只读对比，26 题金标不启用精排为 `0.9231 / 0.6949`，启用 w=0.4 精排为 `0.8462 / 0.6231`，两项均明显回退。
+
+**解决方案**: 恢复 `record_search`、`run_eval()`、`logbook eval` 默认关闭；显式 `rerank=true`/`--rerank` 仍可使用。MCP 工具数量、名称和 Streamable HTTP 传输契约不变。
+
+**验证证据**: 默认值回归测试改为断言 `False`，重新执行工具清单与输入 Schema 检查后进入门禁。生产未修改。
 
 ---
 

@@ -1206,7 +1206,7 @@ async def record_search(
     fields: list[str] | None = None,
     min_score: float = 0.40,
     search_mode: str | None = "hybrid",
-    rerank: bool = True,
+    rerank: bool = False,
     aggregate_parent: bool = False,
 ) -> dict:
     """语义向量与全文混合检索事实数据单据 (支持 768 维自然语言意图理解与知识库精准召回)。
@@ -1235,10 +1235,11 @@ async def record_search(
     - search_mode: 可选检索模式。**推荐只用两个值**:
       'hybrid'(缺省, 向量+全文 RRF 融合, 文号精确命中单独加权) 与 'fulltext'(仅全文通道)。
       其余取值 ('legacy'/'semantic'/'vector'/'keyword'/'auto') 为冻结兼容态, 不再演进。
-    - 返回字段 channels: 本次结果实际命中的通道集合 (vector/fulltext/exact),
+    - 返回字段 channels: 本次结果实际命中的通道集合 (vector/fulltext/exact/trgm/title),
       用于解释排序来源; 空数组表示候选池无命中。
-    - rerank: 精排开关 (缺省 true)。对候选池调用 rerank 模型, 以 0.4*原分 + 0.6*精排分 重排;
-      显式传 false 可关闭。未配置密钥或精排失败时自动保留原顺序, 并在 rerank 字段回显 false。
+    - rerank: 可选精排开关 (缺省 false)。显式传 true 后对候选池调用 rerank 模型,
+      以 0.4*原分 + 0.6*精排分 重排; 未配置密钥或精排失败时自动保留原顺序,
+      并在 rerank 字段回显 false。
     - aggregate_parent: 可选父单聚合。条款数据集 (tax_regulation_article) 按 payload.parent_doc_no
       合并同一部法规的多个片段, 保留最高分片段并回显 matched_chunks; 内部会先放大候选池再截断。
       注意: 该模式下 offset 作用于聚合前的片段池, 翻页请在聚合结果上自行切片。

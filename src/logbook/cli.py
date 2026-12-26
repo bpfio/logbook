@@ -364,7 +364,7 @@ def export_cmd(project: str, output: str):
 @click.option("--min-score", default=None, type=float, help="检索期相似度门限 (缺省不截断)")
 @click.option("--threshold", default=0.4, show_default=True, type=float, help="统计达标排名的分数门限")
 @click.option("--search-mode", default="hybrid", show_default=True, help="检索模式: hybrid(缺省)/legacy/semantic/fulltext")
-@click.option("--rerank/--no-rerank", default=True, show_default=True, help="对候选做精排 (需 RERANK_API_KEY; 缺省开启)")
+@click.option("--rerank/--no-rerank", default=False, show_default=True, help="对候选做精排 (需 RERANK_API_KEY; 缺省关闭)")
 @click.option("--min-recall", default=None, type=float, help="验收阈值: recall@top 下限 (未达标退出码 3)")
 @click.option("--min-mrr", default=None, type=float, help="验收阈值: MRR@top 下限 (未达标退出码 3)")
 @click.option("--report", default=None, help="把完整 JSON 报告写入指定路径")
