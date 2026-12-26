@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-26
+
 ### Added
 - 官方 MCP SDK Streamable HTTP 入口，默认挂载 `/mcp`，与旧版 `/sse` 共存于同一 HTTP 服务。
   路径可通过 `LOGBOOK_STREAMABLE_HTTP_PATH` 修改，`/health` 同时回显两种传输端点。
