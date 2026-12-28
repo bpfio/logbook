@@ -47,6 +47,7 @@
 - 写入队列等待、连接池获取均设置可配置超时，并返回带具体阶段的错误，不再无限等待或产生空 `TimeoutError`。
 - `bulk_import_records()` 委托统一批量 upsert，Excel 导入不再绕过新路径。
 - 新增迁移 `sql/25_record_hash_embedding_state.sql`，增加 `record_hash`、`embedding_text_hash`、`embedding_status` 与缺失向量部分索引。
+- 迁移 25 不回写存量向量状态。写入路径依据 `embedding IS NOT NULL` 与当前文本哈希即时判断旧向量有效性，避免在迁移锁内重写全表。
 
 ### 脚本收敛
 

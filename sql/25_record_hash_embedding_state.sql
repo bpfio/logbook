@@ -8,11 +8,8 @@ ALTER TABLE shared.records
     ADD COLUMN IF NOT EXISTS embedding_text_hash TEXT,
     ADD COLUMN IF NOT EXISTS embedding_status VARCHAR(16) NOT NULL DEFAULT 'pending';
 
--- 存量有向量的数据只能确认状态为 ready，不能伪造其文本哈希。首次写入时自动补齐。
-UPDATE shared.records
-SET embedding_status = 'ready'
-WHERE embedding IS NOT NULL
-  AND embedding_status = 'pending';
+-- 不回填 embedding_status。存量向量文本哈希未知，写入路径会依据 embedding 是否存在和
+-- 当前正文哈希即时判断向量是否有效，并在首次更新时补齐状态；避免迁移期间重写全表。
 
 CREATE INDEX IF NOT EXISTS idx_records_embedding_pending
     ON shared.records (project_id, dataset_code, id)
