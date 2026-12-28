@@ -18,6 +18,7 @@ import time
 import zipfile
 import argparse
 import asyncio
+import logging
 from datetime import datetime, date
 from decimal import Decimal
 from pathlib import Path
@@ -27,9 +28,17 @@ import xml.etree.ElementTree as ET
 # 添加 src 到路径
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from logbook.db import db
+from logbook.db import BULK_MAX_RECORDS, db
 from logbook.models import DataRecord
 from logbook.normalizer import normalize_record_status
+from logbook.observability import (
+    bind_request_id,
+    configure_logging,
+    log_event,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 # 常见字段名探测启发规则
@@ -313,14 +322,28 @@ async def async_main():
         return
 
     # 分批入库
-    batch_size = max(10, args.batch_size)
+    batch_size = min(BULK_MAX_RECORDS, max(10, args.batch_size))
     total_imported = 0
     t_start_db = time.time()
 
     for i in range(0, len(records_to_insert), batch_size):
         chunk = records_to_insert[i:i + batch_size]
-        cnt = await db.bulk_import_records(chunk)
+        batch_started = time.perf_counter()
+        with bind_request_id(prefix="import"):
+            cnt = await db.bulk_import_records(chunk)
         total_imported += cnt
+        log_event(
+            logger,
+            logging.INFO,
+            "import_excel.batch_complete",
+            project=args.project,
+            dataset=args.dataset,
+            batch=len(chunk),
+            accepted=cnt,
+            imported_total=total_imported,
+            requested_total=len(records_to_insert),
+            duration_ms=round((time.perf_counter() - batch_started) * 1000, 3),
+        )
         pct = (total_imported / len(records_to_insert)) * 100
         print(f"  ⚡ 批次进度: {total_imported:,} / {len(records_to_insert):,} ({pct:.1f}%) ...", end="\r")
 
@@ -337,6 +360,8 @@ async def async_main():
 
 
 def main():
+    configure_logging()
+
     async def _run():
         try:
             await async_main()

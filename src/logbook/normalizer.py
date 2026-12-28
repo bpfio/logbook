@@ -6,7 +6,10 @@
 - 单据/事实记录语义向量嵌入关键文本抽取
 """
 
+import hashlib
+import json
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 # Emoji 与常见 Markdown 符号正则
@@ -144,3 +147,61 @@ def extract_record_embed_text(record: Any) -> str:
 
     full_text = " ".join(parts).strip()
     return full_text[:2048]
+
+
+def embedding_text_hash(text: str | None) -> str | None:
+    """为真正送入嵌入模型的文本生成稳定哈希。"""
+
+    normalized = " ".join(str(text or "").split())
+    if not normalized:
+        return None
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def record_content_hash(record: Any) -> str:
+    """生成批量写入跳过逻辑使用的记录内容哈希。
+
+    只覆盖可写业务字段，不包含数据库主键、逻辑写入时间或向量字段。
+    """
+
+    def _get(name: str, default: Any = None) -> Any:
+        if isinstance(record, dict):
+            return record.get(name, default)
+        return getattr(record, name, default)
+
+    def _date_value(value: Any) -> str:
+        cleaned = str(value or "").strip().replace("/", "-")
+        if len(cleaned) == 8 and cleaned.isdigit():
+            cleaned = f"{cleaned[:4]}-{cleaned[4:6]}-{cleaned[6:8]}"
+        return cleaned[:10]
+
+    try:
+        amount_value = format(
+            Decimal(str(_get("amount", 0))).quantize(Decimal("0.0001")),
+            "f",
+        )
+    except (InvalidOperation, ValueError):
+        amount_value = str(_get("amount", 0))
+
+    payload = _get("payload", {}) or {}
+    canonical_payload = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    material = [
+        str(_get("project_id") or ""),
+        str(_get("dataset_code") or ""),
+        str(_get("parent_id") if _get("parent_id") is not None else ""),
+        str(_get("batch_id") or ""),
+        str(_get("doc_no") or ""),
+        str(_get("entity_name") or ""),
+        amount_value,
+        str(_get("currency") or "").upper(),
+        _date_value(_get("event_date")),
+        str(_get("status") or ""),
+        canonical_payload,
+    ]
+    return hashlib.sha256("\x1f".join(material).encode("utf-8")).hexdigest()

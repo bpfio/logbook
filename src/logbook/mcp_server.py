@@ -13,6 +13,7 @@ import re
 import json
 import socket
 import asyncio
+import logging
 from contextvars import ContextVar
 import functools
 import asyncpg
@@ -32,7 +33,8 @@ from .models import (
 )
 from .sanitizer import sanitize_text
 from .time_sync import get_beijing_now, format_beijing
-from .vector import get_embedding, is_semantic_embedding
+from .vector import get_embedding, get_embeddings_batch, is_semantic_embedding
+from .observability import configure_logging, current_request_id, log_event, request_scope, stage_timer
 from .rerank import apply_rerank
 from .converter import export_devlog_markdown
 from .negotiation import validate_and_negotiate_project, ProjectNegotiationError
@@ -40,7 +42,9 @@ from .errors import tool_error, ToolError, pg_tool_error
 from .normalizer import (
     clean_text,
     normalize_dataset_category, normalize_record_status,
-    extract_record_embed_text
+    embedding_text_hash,
+    extract_record_embed_text,
+    record_content_hash,
 )
 from .db import db
 from .engine import fact_engine
@@ -49,6 +53,9 @@ from .engine import fact_engine
 brief_project = getattr(db, "brief_project", None)
 from typing import Annotated
 from pydantic import BeforeValidator, StrictInt
+
+
+logger = logging.getLogger(__name__)
 
 
 # 创建 MCP Server 实例 (version 注入用于生产部署构建辨识)
@@ -122,6 +129,12 @@ def tool_shell(fn):
             return tool_error("INVALID_ARGUMENT", str(e), tool=fn.__name__)
         except asyncpg.PostgresError as e:
             return pg_tool_error(e, tool=fn.__name__)
+        except TimeoutError as e:
+            return tool_error(
+                "TIMEOUT",
+                str(e) or f"[{fn.__name__}] 操作超时",
+                tool=fn.__name__,
+            )
         except Exception as e:
             return tool_error("INTERNAL_ERROR", f"[{fn.__name__}] {type(e).__name__}: {e}", tool=fn.__name__)
     return wrapper
@@ -953,13 +966,35 @@ async def record_upsert(
     if not patch:
         await fact_engine.validate_payload_schema(record.dataset_code, record.payload)
 
-    if with_embedding or os.getenv("LOGBOOK_AUTO_EMBED_RECORDS", "0") == "1":
+    embedding_requested = (
+        with_embedding or os.getenv("LOGBOOK_AUTO_EMBED_RECORDS", "0") == "1"
+    )
+    embedding_status = "skipped"
+    embedding_reason: str | None = None
+    record.embedding_requested = embedding_requested
+    if embedding_requested:
         txt = extract_record_embed_text(record)
-        if txt:
+        record.embedding_text_hash = embedding_text_hash(txt)
+        if not txt:
+            embedding_status = "skipped"
+            embedding_reason = "empty_text"
+        elif patch:
+            # 局部补丁合并前无法取得最终正文。先保留为待更新，由补向量任务基于入库正文生成。
+            embedding_status = "pending"
+            embedding_reason = "patch_requires_post_merge_embedding"
+        else:
             emb = await get_embedding(txt)
-            # 只有真实语义向量才允许入库，伪向量/失败一律留空由全文检索兜底
             if is_semantic_embedding(emb):
                 record.embedding = emb.embedding
+                embedding_status = "ready"
+            else:
+                embedding_status = "failed"
+                embedding_reason = emb.reason or "unknown"
+    else:
+        record.embedding_text_hash = embedding_text_hash(
+            extract_record_embed_text(record)
+        )
+    record.embedding_status = embedding_status
 
     res = await db.upsert_record(record, patch=patch)
     for k in ("event_date", "created_at", "updated_at"):
@@ -971,6 +1006,8 @@ async def record_upsert(
         "success": True,
         "project": proj,
         "action": "upserted",
+        "embedding_status": res.pop("_embedding_status", embedding_status),
+        "embedding_reason": embedding_reason,
         "record": res,
     }
 
@@ -1340,6 +1377,7 @@ async def record_search(
 
 
 @mcp.tool()
+@request_scope("bulk")
 @tool_shell
 async def records_bulk_upsert(
     project: str,
@@ -1347,6 +1385,7 @@ async def records_bulk_upsert(
     dataset_code: str | None = None,
     batch_id: str | None = None,
     with_embedding: bool = False,
+    strict_embedding: bool = False,
     allow_cross_project: bool = False,
 ) -> dict:
     """原子批量写入或更新事实单据记录 (单事务批量落盘，彻底消除单条 5000 次网络 RTT 往返开销)。
@@ -1356,20 +1395,114 @@ async def records_bulk_upsert(
     - dataset_code: 可选。全局缺省数据集编码 (若记录项未显式指定 dataset_code 时采用此值)。
     - batch_id: 可选。导入批次号 (缺省自动生成 'batch_YYYYMMDD_...')。
     - with_embedding: 可选。是否同步生成 768 维语义向量 (缺省 False；5000 条大数据量建议先快速入库再离线向量化)。
+    - strict_embedding: 可选。严格模式，任何需要嵌入的记录未取得向量时，本批在数据库落盘前整体拒绝。
 
     最佳实践注记: 若传入自定义 batch_id，请先调用 record_upsert 写入 sys_batch
     并设置 payload.title，建立批次主档后再关联单据。
     """
+    total_started = stage_timer()
+    validation_started = stage_timer()
+    total_submitted = len(records)
+    dataset_names = sorted(
+        {
+            str(r.get("dataset_code") or dataset_code or "").strip().lower()
+            for r in records
+            if r.get("dataset_code") or dataset_code
+        }
+    )
+
+    def fail(code: str, detail: str, **fields: Any) -> dict:
+        log_event(
+            logger,
+            logging.WARNING,
+            "bulk_upsert.failed",
+            project=project,
+            datasets=dataset_names,
+            requested=total_submitted,
+            with_embedding=with_embedding,
+            strict_embedding=strict_embedding,
+            error_type=code,
+            duration_ms=total_started.ms(),
+            **fields,
+        )
+        return tool_error(code, detail, tool="records_bulk_upsert")
+
     try:
         proj = await validate_and_negotiate_project(project, is_write=True, allow_cross_project=allow_cross_project)
     except ProjectNegotiationError as e:
+        log_event(
+            logger,
+            logging.WARNING,
+            "bulk_upsert.failed",
+            project=project,
+            datasets=dataset_names,
+            requested=total_submitted,
+            error_type=getattr(e, "error_type", "PROJECT_NEGOTIATION_ERROR"),
+            duration_ms=total_started.ms(),
+        )
         return e.to_dict()
 
-    if not records:
-        return tool_error("INVALID_ARGUMENT", "records 列表不能为空！", tool="records_bulk_upsert")
+    def log_stage(
+        stage: str,
+        status: str,
+        *,
+        duration_ms: float | None = None,
+        success_count: int | None = None,
+        failed_count: int | None = None,
+    ) -> None:
+        log_event(
+            logger,
+            logging.INFO,
+            "bulk_upsert.stage",
+            stage=stage,
+            status=status,
+            duration_ms=duration_ms,
+            success=success_count,
+            failed=failed_count,
+        )
 
-    import time
-    t0 = time.time()
+    if not records:
+        return fail("INVALID_ARGUMENT", "records 列表不能为空！")
+
+    try:
+        max_bulk_records = max(
+            1,
+            int(os.getenv("LOGBOOK_BULK_MAX_RECORDS", "1000")),
+        )
+    except ValueError:
+        max_bulk_records = 1000
+    if total_submitted > max_bulk_records:
+        return fail(
+            "INVALID_ARGUMENT",
+            f"单次批量写入最多允许 {max_bulk_records} 条记录，请拆分后重试。",
+        )
+
+    max_embed_batch = 500
+    try:
+        max_embed_batch = max(
+            1,
+            int(os.getenv("LOGBOOK_MAX_EMBED_BATCH_SIZE", str(max_embed_batch))),
+        )
+    except ValueError:
+        pass
+    if with_embedding and total_submitted > max_embed_batch:
+        return fail(
+            "INVALID_ARGUMENT",
+            f"同步向量化的单批记录数不能超过 {max_embed_batch}，"
+            "请先以 with_embedding=False 快速入库，再运行独立补向量任务。",
+        )
+
+    log_event(
+        logger,
+        logging.INFO,
+        "bulk_upsert.start",
+        project=proj,
+        datasets=dataset_names,
+        requested=total_submitted,
+        with_embedding=with_embedding,
+        strict_embedding=strict_embedding,
+    )
+    log_stage("validation", "started")
 
     bid = str(batch_id).strip() if batch_id and str(batch_id).strip() else None
     needed_batches = {bid} if bid else set()
@@ -1391,12 +1524,11 @@ async def records_bulk_upsert(
             missing = needed_batches - existing_batches
             if missing:
                 missing_str = ", ".join(sorted(missing))
-                return tool_error(
+                return fail(
                     "INVALID_ARGUMENT",
                     f"批次 [{missing_str}] 在项目 [{proj}] 中不存在！请先调用 "
                     f"record_upsert(project='{proj}', dataset_code='sys_batch', "
                     "doc_no='<批次号>', payload={'title': '<批次标题>'}) 建立批次主档。",
-                    tool="records_bulk_upsert",
                 )
 
     data_records: list[DataRecord] = []
@@ -1404,16 +1536,22 @@ async def records_bulk_upsert(
     for idx, r in enumerate(records, start=1):
         d_code = (r.get("dataset_code") or dataset_code or "").strip().lower()
         if not d_code:
-            return tool_error("INVALID_ARGUMENT", f"第 {idx} 条记录缺失 dataset_code 且未提供全局 dataset_code！", tool="records_bulk_upsert")
+            return fail(
+                "INVALID_ARGUMENT",
+                f"第 {idx} 条记录缺失 dataset_code 且未提供全局 dataset_code！",
+            )
         doc = str(r.get("doc_no") or "").strip()
         if not doc:
-            return tool_error("INVALID_ARGUMENT", f"第 {idx} 条记录缺失必填字段 doc_no，批量入库已原子终止！", tool="records_bulk_upsert")
+            return fail(
+                "INVALID_ARGUMENT",
+                f"第 {idx} 条记录缺失必填字段 doc_no，批量入库已原子终止！",
+            )
         ev_date = str(r.get("event_date") or date.today().isoformat())
         st_raw = r.get("status")
         try:
             st = normalize_record_status(st_raw, default="recorded" if st_raw is None else None)
         except ValueError as exc:
-            return tool_error("INVALID_ARGUMENT", f"第 {idx} 条记录状态校验失败: {exc}", tool="records_bulk_upsert")
+            return fail("INVALID_ARGUMENT", f"第 {idx} 条记录状态校验失败: {exc}")
 
         r_bid = str(r.get("batch_id")).strip() if r.get("batch_id") and str(r.get("batch_id")).strip() else bid
         r_payload = r.get("payload") or {}
@@ -1422,11 +1560,7 @@ async def records_bulk_upsert(
         try:
             await fact_engine.validate_payload_schema(d_code, r_payload)
         except ValueError as exc:
-            return tool_error(
-                "INVALID_ARGUMENT",
-                f"第 {idx} 条记录契约校验失败: {exc}",
-                tool="records_bulk_upsert",
-            )
+            return fail("INVALID_ARGUMENT", f"第 {idx} 条记录契约校验失败: {exc}")
 
         rec = DataRecord(
             project_id=proj,
@@ -1441,28 +1575,242 @@ async def records_bulk_upsert(
             status=st,
             payload=r_payload,
         )
-        if with_embedding:
-            txt = extract_record_embed_text(rec)
-            if txt:
-                emb = await get_embedding(txt)
-                if is_semantic_embedding(emb):
-                    rec.embedding = emb.embedding
-
         data_records.append(rec)
 
-    res = await db.bulk_upsert_records(data_records)
-    elapsed_ms = round((time.time() - t0) * 1000, 2)
+    validation_ms = validation_started.ms()
+    log_stage(
+        "validation",
+        "completed",
+        duration_ms=validation_ms,
+        success_count=len(data_records),
+        failed_count=0,
+    )
+    text_started = stage_timer()
+    log_stage("text_extraction", "started")
+    embedding_texts = [extract_record_embed_text(record) for record in data_records]
+    for record, text in zip(data_records, embedding_texts, strict=True):
+        record.embedding_text_hash = embedding_text_hash(text)
+        record.record_hash = record_content_hash(record)
+        record.embedding_requested = with_embedding
+        record.embedding_status = "pending" if record.embedding_text_hash else "skipped"
+    text_ms = text_started.ms()
+    log_stage(
+        "text_extraction",
+        "completed",
+        duration_ms=text_ms,
+        success_count=len(data_records),
+        failed_count=0,
+    )
 
-    return {
+    log_stage("embedding", "started")
+    embedding_started = stage_timer()
+    embedded = skipped_empty = embedding_failed = embedding_reused = 0
+    failure_reasons: dict[str, int] = {}
+    if with_embedding:
+        precheck_started = stage_timer()
+        log_stage("embedding_precheck", "started")
+        try:
+            existing_states = await db.get_bulk_write_states(data_records)
+        except Exception:
+            log_event(
+                logger,
+                logging.ERROR,
+                "bulk_upsert.failed",
+                project=proj,
+                requested=total_submitted,
+                error_type="DATABASE_PRECHECK_ERROR",
+                duration_ms=total_started.ms(),
+                exc_info=True,
+            )
+            raise
+        precheck_ms = precheck_started.ms()
+        log_stage(
+            "embedding_precheck",
+            "completed",
+            duration_ms=precheck_ms,
+            success_count=len(records),
+            failed_count=0,
+        )
+
+        pending_indices: list[int] = []
+        pending_texts: list[str] = []
+        for index, (record, text) in enumerate(
+            zip(data_records, embedding_texts, strict=True)
+        ):
+            state = existing_states.get((record.dataset_code, record.doc_no or ""))
+            content_same = bool(
+                state
+                and state.get("record_hash") is not None
+                and state.get("record_hash") == record.record_hash
+            )
+            vector_current = bool(
+                state
+                and state.get("has_embedding")
+                and state.get("embedding_text_hash") is not None
+                and state.get("embedding_text_hash") == record.embedding_text_hash
+            )
+            if content_same and vector_current:
+                record.embedding_status = "ready"
+                embedding_reused += 1
+                continue
+            if not text:
+                record.embedding_status = "skipped"
+                skipped_empty += 1
+                continue
+            pending_indices.append(index)
+            pending_texts.append(text)
+
+        try:
+            embedding_results = (
+                await get_embeddings_batch(pending_texts) if pending_texts else []
+            )
+        except Exception:
+            log_event(
+                logger,
+                logging.ERROR,
+                "bulk_upsert.failed",
+                project=proj,
+                requested=total_submitted,
+                error_type="EMBEDDING_FAILED",
+                duration_ms=total_started.ms(),
+                exc_info=True,
+            )
+            raise
+        for index, result in zip(pending_indices, embedding_results, strict=True):
+            record = data_records[index]
+            if is_semantic_embedding(result):
+                record.embedding = result.embedding
+                record.embedding_status = "ready"
+                embedded += 1
+            elif result.reason == "empty_text":
+                record.embedding_status = "skipped"
+                skipped_empty += 1
+            else:
+                record.embedding_status = "failed"
+                embedding_failed += 1
+                reason = result.reason or "unknown"
+                failure_reasons[reason] = failure_reasons.get(reason, 0) + 1
+
+        resolved = embedded + embedding_reused
+        if embedding_failed == 0 and skipped_empty == 0:
+            embedding_status = "complete" if resolved > 0 else "skipped"
+        elif embedding_failed == 0:
+            embedding_status = "partial" if resolved > 0 else "skipped"
+        elif resolved > 0:
+            embedding_status = "partial"
+        else:
+            embedding_status = "failed"
+    else:
+        precheck_ms = 0.0
+        embedding_status = "skipped"
+    embedding_ms = embedding_started.ms()
+    log_stage(
+        "embedding",
+        "completed",
+        duration_ms=embedding_ms,
+        success_count=embedded + embedding_reused,
+        failed_count=embedding_failed,
+    )
+
+    if strict_embedding and with_embedding and (embedding_failed or skipped_empty):
+        return fail(
+            "EMBEDDING_INCOMPLETE",
+            f"严格向量化失败: success={embedded}, failed={embedding_failed}, "
+            f"skipped_empty={skipped_empty}，本批未写入数据库。",
+            embedded=embedded,
+            embedding_failed=embedding_failed,
+            skipped_empty=skipped_empty,
+            failure_reasons=failure_reasons,
+        )
+
+    db_started = stage_timer()
+    log_stage("database", "started")
+    try:
+        res = await db.bulk_upsert_records(data_records)
+    except Exception as exc:
+        log_event(
+            logger,
+            logging.ERROR,
+            "bulk_upsert.failed",
+            project=proj,
+            requested=total_submitted,
+            embedded=embedded,
+            embedding_failed=embedding_failed,
+            error_type="TIMEOUT" if isinstance(exc, TimeoutError) else "DATABASE_ERROR",
+            reason=str(exc) or type(exc).__name__,
+            duration_ms=total_started.ms(),
+            exc_info=True,
+        )
+        raise
+    db_ms = db_started.ms()
+    log_stage(
+        "database",
+        "completed",
+        duration_ms=db_ms,
+        success_count=int(res.get("inserted", 0)) + int(res.get("updated", 0)),
+        failed_count=0,
+    )
+    elapsed_ms = total_started.ms()
+
+    result = {
         "success": True,
+        "request_id": current_request_id(),
         "project": proj,
+        "datasets": dataset_names,
         "batch_id": bid,
-        "total_submitted": len(records),
+        "total_submitted": total_submitted,
         "total_inserted": res.get("inserted", 0),
         "total_updated": res.get("updated", 0),
+        "total_skipped": res.get("skipped", 0),
+        "embedded": embedded,
+        "embedding_reused": embedding_reused,
+        "skipped_unchanged": embedding_reused,
+        "skipped_empty": skipped_empty,
+        "embedding_failed": embedding_failed,
+        "embedding_status": embedding_status,
+        "failure_reasons": failure_reasons,
         "elapsed_ms": elapsed_ms,
-        "message": f"成功批量落库 {len(records)} 条单据 (新增: {res.get('inserted', 0)}, 更新: {res.get('updated', 0)}, 耗时: {elapsed_ms}ms)！",
+        "database_stage_timings": res.get("stage_timings", {}),
+        "stage_timings": {
+            "validation_ms": validation_ms,
+            "text_extraction_ms": text_ms,
+            "embedding_precheck_ms": precheck_ms,
+            "embedding_ms": embedding_ms,
+            "database_ms": db_ms,
+            "total_ms": elapsed_ms,
+        },
     }
+    log_event(
+        logger,
+        logging.INFO,
+        "bulk_upsert.complete",
+        project=proj,
+        datasets=dataset_names,
+        requested=total_submitted,
+        inserted=result["total_inserted"],
+        updated=result["total_updated"],
+        skipped=result["total_skipped"],
+        embedded=embedded,
+        embedding_reused=embedding_reused,
+        skipped_empty=skipped_empty,
+        embedding_failed=embedding_failed,
+        embedding_status=embedding_status,
+        failure_reasons=failure_reasons,
+        validation_ms=validation_ms,
+        text_extraction_ms=text_ms,
+        embedding_precheck_ms=precheck_ms,
+        embedding_ms=embedding_ms,
+        database_ms=db_ms,
+        database_stage_timings=res.get("stage_timings", {}),
+        duration_ms=elapsed_ms,
+    )
+
+    result["message"] = (
+        f"成功批量落库 {total_submitted} 条单据 "
+        f"(新增: {result['total_inserted']}, 更新: {result['total_updated']}, "
+        f"向量: {embedding_status}, 耗时: {elapsed_ms}ms)！"
+    )
+    return result
 
 
 # =============================================================================
@@ -1622,6 +1970,7 @@ async def warmup_embedding_probe() -> None:
 
 def run_stdio():
     """以 Stdio 模式运行 MCP Server。"""
+    configure_logging()
     mcp.run()
 
 

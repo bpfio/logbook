@@ -19,7 +19,8 @@ import argparse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import asyncpg
-from logbook.vector import get_embedding
+from logbook.vector import get_embeddings_batch, is_semantic_embedding
+from logbook.observability import bind_request_id, configure_logging
 
 DSN = os.getenv("DATABASE_URL")
 if not DSN:
@@ -32,8 +33,14 @@ if not DSN:
 
 
 async def main() -> int:
+    configure_logging()
     parser = argparse.ArgumentParser(description="768 维向量批量重算回填脚本")
     parser.add_argument("--dry-run", action="store_true", help="只读统计，不执行写入")
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=int(os.getenv("EMBEDDING_BATCH_CONCURRENCY", "4")),
+    )
     args = parser.parse_args()
 
     conn = await asyncpg.connect(DSN, timeout=10)
@@ -61,33 +68,53 @@ async def main() -> int:
             return 0
 
         # 执行 devlogs 回填
-        dev_success = 0
-        for r in devlog_rows:
-            full_text = f"{r['title']} {r['problem']} {r['root_cause']} {r['solution']}"
-            res = await get_embedding(full_text)
-            if res.embedding:
-                vec_literal = f"[{','.join(str(x) for x in res.embedding)}]"
-                await conn.execute(
-                    "UPDATE shared.devlogs SET embedding = $1::vector WHERE id = $2;",
-                    vec_literal, r["id"]
-                )
-                dev_success += 1
+        dev_texts = [
+            f"{r['title']} {r['problem']} {r['root_cause']} {r['solution']}"
+            for r in devlog_rows
+        ]
+        with bind_request_id(prefix="reembed-devlog"):
+            dev_results = await get_embeddings_batch(
+                dev_texts,
+                concurrency=max(1, args.concurrency),
+                use_cache=False,
+            )
+        dev_params = [
+            ("[" + ",".join(str(x) for x in result.embedding) + "]", row["id"])
+            for row, result in zip(devlog_rows, dev_results, strict=True)
+            if is_semantic_embedding(result)
+        ]
+        if dev_params:
+            await conn.executemany(
+                "UPDATE shared.devlogs SET embedding = $1::vector WHERE id = $2;",
+                dev_params,
+            )
+        dev_success = len(dev_params)
 
         # 执行 researches 回填
-        res_success = 0
-        for r in research_rows:
-            full_text = (
+        research_texts = [
+            (
                 f"{r['title']} {r['doc_no'] or ''} {r['authority'] or ''} "
                 f"{r['objective']} {r['market_landscape']} {r['decision']}"
             )
-            res = await get_embedding(full_text)
-            if res.embedding:
-                vec_literal = f"[{','.join(str(x) for x in res.embedding)}]"
-                await conn.execute(
-                    "UPDATE shared.researches SET embedding = $1::vector WHERE id = $2;",
-                    vec_literal, r["id"]
-                )
-                res_success += 1
+            for r in research_rows
+        ]
+        with bind_request_id(prefix="reembed-research"):
+            research_results = await get_embeddings_batch(
+                research_texts,
+                concurrency=max(1, args.concurrency),
+                use_cache=False,
+            )
+        research_params = [
+            ("[" + ",".join(str(x) for x in result.embedding) + "]", row["id"])
+            for row, result in zip(research_rows, research_results, strict=True)
+            if is_semantic_embedding(result)
+        ]
+        if research_params:
+            await conn.executemany(
+                "UPDATE shared.researches SET embedding = $1::vector WHERE id = $2;",
+                research_params,
+            )
+        res_success = len(research_params)
 
         print(f"[768 Backfill] 完成: DevLogs 成功 {dev_success}/{len(devlog_rows)}, Researches 成功 {res_success}/{len(research_rows)}")
         return 0

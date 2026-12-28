@@ -13,13 +13,20 @@ import os
 import json
 import math
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Any
 import asyncpg
+from .observability import log_event, stage_timer
 from .models import (
     Project, slug_to_schema_name,
     Dataset, DataRecord
+)
+from .normalizer import (
+    embedding_text_hash,
+    extract_record_embed_text,
+    record_content_hash,
 )
 from .time_sync import get_beijing_now
 
@@ -197,6 +204,11 @@ def recency_factor(year: int | None, query_text: str | None, current_year: int |
 
 # 批量写入单语句超时: 大 payload/慢磁盘上单条 INSERT 可能远超默认命令超时
 BULK_STATEMENT_TIMEOUT = float(os.getenv("LOGBOOK_BULK_TIMEOUT", "180"))
+BULK_TOTAL_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_BULK_TOTAL_TIMEOUT", "300")))
+BULK_MAX_RECORDS = max(1, int(os.getenv("LOGBOOK_BULK_MAX_RECORDS", "1000")))
+BULK_WRITE_CONCURRENCY = max(1, int(os.getenv("LOGBOOK_BULK_WRITE_CONCURRENCY", "1")))
+BULK_QUEUE_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_BULK_QUEUE_TIMEOUT", "60")))
+POOL_ACQUIRE_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_POOL_ACQUIRE_TIMEOUT", "30")))
 
 
 class Database:
@@ -234,6 +246,8 @@ class Database:
         self._system_pool: asyncpg.Pool | None = None
         self._runtime_loop: asyncio.AbstractEventLoop | None = None
         self._async_locks: dict[str, asyncio.Lock] = {}
+        self._write_semaphore: asyncio.Semaphore | None = None
+        self._write_semaphore_loop: asyncio.AbstractEventLoop | None = None
         self._datasets_and_records_schema_ensured: bool = False
         self._project_ready: set[str] = set()
 
@@ -249,6 +263,67 @@ class Database:
             lock = asyncio.Lock()
             self._async_locks[name] = lock
         return lock
+
+    def _get_write_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._write_semaphore is None or self._write_semaphore_loop is not loop:
+            self._write_semaphore = asyncio.Semaphore(BULK_WRITE_CONCURRENCY)
+            self._write_semaphore_loop = loop
+        return self._write_semaphore
+
+    @asynccontextmanager
+    async def _write_gate(self):
+        started = stage_timer()
+        semaphore = self._get_write_semaphore()
+        try:
+            async with asyncio.timeout(BULK_QUEUE_TIMEOUT):
+                await semaphore.acquire()
+        except TimeoutError as exc:
+            duration_ms = started.ms()
+            log_event(
+                logger,
+                logging.WARNING,
+                "database.write_queue_timeout",
+                queue_wait_ms=duration_ms,
+                queue_timeout_s=BULK_QUEUE_TIMEOUT,
+                write_concurrency=BULK_WRITE_CONCURRENCY,
+                pool_size=3,
+            )
+            raise TimeoutError(
+                f"数据库写入队列等待超过 {BULK_QUEUE_TIMEOUT:.1f}s，"
+                "请减少并发写入或稍后重试。"
+            ) from exc
+        try:
+            yield started.ms()
+        finally:
+            semaphore.release()
+
+    @asynccontextmanager
+    async def _data_connection(self, *, timeout: float | None = None):
+        started = stage_timer()
+        try:
+            conn = await self._pool.acquire(
+                timeout=POOL_ACQUIRE_TIMEOUT if timeout is None else timeout
+            )
+        except TimeoutError as exc:
+            duration_ms = started.ms()
+            log_event(
+                logger,
+                logging.WARNING,
+                "database.pool_acquire_timeout",
+                pool_wait_ms=duration_ms,
+                pool_timeout_s=POOL_ACQUIRE_TIMEOUT if timeout is None else timeout,
+                pool_size=3,
+            )
+            raise TimeoutError(
+                f"数据库连接池等待超过 "
+                f"{POOL_ACQUIRE_TIMEOUT if timeout is None else timeout:.1f}s。"
+            ) from exc
+        pool_wait_ms = started.ms()
+        try:
+            yield conn, pool_wait_ms
+        finally:
+            await self._pool.release(conn)
 
     async def connect(self, plane: str = "data"):
         loop = asyncio.get_running_loop()
@@ -654,8 +729,15 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_records_tsv ON shared.records USING GIN (tsv_content);
 
                 ALTER TABLE shared.records ADD COLUMN IF NOT EXISTS embedding vector(768);
+                ALTER TABLE shared.records ADD COLUMN IF NOT EXISTS record_hash TEXT;
+                ALTER TABLE shared.records ADD COLUMN IF NOT EXISTS embedding_text_hash TEXT;
+                ALTER TABLE shared.records
+                    ADD COLUMN IF NOT EXISTS embedding_status VARCHAR(16) NOT NULL DEFAULT 'pending';
                 CREATE INDEX IF NOT EXISTS idx_records_vector_hnsw ON shared.records USING hnsw (embedding vector_cosine_ops)
                     WITH (m = 16, ef_construction = 64);
+                CREATE INDEX IF NOT EXISTS idx_records_embedding_pending
+                    ON shared.records (project_id, dataset_code, id)
+                    WHERE embedding IS NULL;
 
                 DO $auth$
                 BEGIN
@@ -807,7 +889,12 @@ class Database:
                     if clean_doc_no:
                         existing_row = await conn.fetchrow(
                             """
-                            SELECT id, doc_no, payload, entity_name, amount, currency, event_date, status, batch_id, parent_id
+                            SELECT id, project_id, dataset_code, doc_no, payload,
+                                   entity_name, amount, currency,
+                                   event_date, status, batch_id, parent_id,
+                                   record_hash, embedding_text_hash, embedding_status,
+                                   embedding IS NOT NULL AS has_embedding,
+                                   created_at, updated_at
                             FROM shared.records
                             WHERE project_id = $1 AND dataset_code = $2 AND doc_no = $3
                             LIMIT 1;
@@ -815,11 +902,17 @@ class Database:
                             record.project_id, record.dataset_code, clean_doc_no
                         )
                         if existing_row:
+                            existing_row = dict(existing_row)
                             existing_id = existing_row["id"]
                 else:
                     existing_row = await conn.fetchrow(
                         """
-                        SELECT id, doc_no, payload, entity_name, amount, currency, event_date, status, batch_id, parent_id
+                        SELECT id, project_id, dataset_code, doc_no, payload,
+                               entity_name, amount, currency,
+                               event_date, status, batch_id, parent_id,
+                               record_hash, embedding_text_hash, embedding_status,
+                               embedding IS NOT NULL AS has_embedding,
+                               created_at, updated_at
                         FROM shared.records
                         WHERE id = $1 AND project_id = $2
                         LIMIT 1;
@@ -828,6 +921,7 @@ class Database:
                     )
                     if not existing_row:
                         raise ValueError(f"指定更新的事实记录 ID [{existing_id}] 在项目 [{record.project_id}] 中不存在！")
+                    existing_row = dict(existing_row)
 
                 is_patch = patch or getattr(record, "patch", False)
                 fields_set = getattr(record, "model_fields_set", set())
@@ -859,11 +953,89 @@ class Database:
                         final_currency = record.currency
                         final_ev_date = ev_date
                         final_payload = record.payload or {}
+                    final_record_data = {
+                        "project_id": record.project_id,
+                        "dataset_code": record.dataset_code,
+                        "parent_id": final_parent_id,
+                        "batch_id": final_batch_id,
+                        "doc_no": final_doc_no,
+                        "entity_name": final_entity_name,
+                        "amount": final_amount,
+                        "currency": final_currency,
+                        "event_date": final_ev_date,
+                        "status": final_status,
+                        "payload": final_payload,
+                    }
+                    final_record_hash = record_content_hash(final_record_data)
+                    final_embed_text = extract_record_embed_text(final_record_data)
+                    final_embedding_hash = embedding_text_hash(final_embed_text)
+                    if record.embedding is not None:
+                        final_embedding_status = "ready"
+                    elif record.embedding_requested and record.embedding_status == "failed":
+                        final_embedding_status = "failed"
+                    else:
+                        final_embedding_status = (
+                            "pending" if final_embed_text else "skipped"
+                        )
                     # F-SCHEMA-GAP: patch / 全量覆盖 / 新增三条写入路径统一执行契约校验
                     from logbook.engine import fact_engine
                     await fact_engine.validate_payload_schema(
                         record.dataset_code, final_payload, conn=conn
                     )
+
+                    existing_record_hash = (
+                        existing_row.get("record_hash")
+                        or record_content_hash(existing_row)
+                    )
+                    existing_embedding_hash = existing_row.get("embedding_text_hash")
+                    if existing_row.get("has_embedding") and not existing_embedding_hash:
+                        existing_embedding_hash = embedding_text_hash(
+                            extract_record_embed_text(existing_row)
+                        )
+                    content_same = existing_record_hash == final_record_hash
+                    vector_current = (
+                        existing_row.get("has_embedding", False)
+                        and existing_embedding_hash is not None
+                        and existing_embedding_hash == final_embedding_hash
+                    )
+                    if content_same and (record.embedding is None or vector_current):
+                        skipped = dict(existing_row)
+                        skipped.pop("has_embedding", None)
+                        skipped["_embedding_status"] = skipped.pop(
+                            "embedding_status", final_embedding_status
+                        )
+                        skipped.pop("record_hash", None)
+                        skipped.pop("embedding_text_hash", None)
+                        if isinstance(skipped.get("payload"), str):
+                            skipped["payload"] = json.loads(skipped["payload"])
+                        return skipped
+
+                    vector_update_sql = """
+                        UPDATE shared.records
+                        SET embedding = $1::vector,
+                            embedding_text_hash = $2,
+                            embedding_status = $3,
+                            updated_at = NOW()
+                        WHERE id = $4 AND project_id = $5
+                        RETURNING id, project_id, dataset_code, parent_id, batch_id,
+                                  doc_no, entity_name, amount, currency, event_date,
+                                  status, payload, created_at, updated_at,
+                                  embedding_status AS _embedding_status;
+                    """
+                    if content_same and record.embedding is not None:
+                        res = await conn.fetchrow(
+                            vector_update_sql,
+                            vec_literal,
+                            final_embedding_hash,
+                            final_embedding_status,
+                            existing_id,
+                            record.project_id,
+                        )
+                        if res:
+                            d = dict(res)
+                            if isinstance(d.get("payload"), str):
+                                d["payload"] = json.loads(d["payload"])
+                            return d
 
                     update_sql = """
                         UPDATE shared.records
@@ -877,12 +1049,22 @@ class Database:
                             event_date = $9,
                             status = $10,
                             payload = $11::jsonb,
-                            embedding = COALESCE($12::vector, shared.records.embedding),
+                            embedding = CASE
+                                WHEN $17 THEN shared.records.embedding
+                                ELSE $12::vector
+                            END,
+                            record_hash = $14,
+                            embedding_text_hash = $15,
+                            embedding_status = CASE
+                                WHEN $17 THEN 'ready'
+                                ELSE $16
+                            END,
                             updated_at = NOW()
                         WHERE id = $1 AND project_id = $13
                     RETURNING id, project_id, dataset_code, parent_id, batch_id,
                               doc_no, entity_name, amount, currency, event_date,
-                              status, payload, created_at, updated_at;
+                              status, payload, created_at, updated_at,
+                              embedding_status AS _embedding_status;
                     """
                     res = await conn.fetchrow(
                         update_sql,
@@ -899,6 +1081,10 @@ class Database:
                         json.dumps(final_payload, ensure_ascii=False),
                         vec_literal,
                         record.project_id,
+                        final_record_hash,
+                        final_embedding_hash,
+                        final_embedding_status,
+                        bool(record.embedding is None and vector_current),
                     )
                     if res:
                         d = dict(res)
@@ -919,6 +1105,30 @@ class Database:
                 final_batch_id = record.batch_id.strip() if record.batch_id else None
                 final_parent_id = record.parent_id
                 final_payload = record.payload or {}
+                final_record_data = {
+                    "project_id": record.project_id,
+                    "dataset_code": record.dataset_code,
+                    "parent_id": final_parent_id,
+                    "batch_id": final_batch_id,
+                    "doc_no": final_doc_no,
+                    "entity_name": final_entity_name,
+                    "amount": final_amount,
+                    "currency": final_currency,
+                    "event_date": final_ev_date,
+                    "status": final_status,
+                    "payload": final_payload,
+                }
+                final_record_hash = record_content_hash(final_record_data)
+                final_embed_text = extract_record_embed_text(final_record_data)
+                final_embedding_hash = embedding_text_hash(final_embed_text)
+                if record.embedding is not None:
+                    final_embedding_status = "ready"
+                elif record.embedding_requested and record.embedding_status == "failed":
+                    final_embedding_status = "failed"
+                else:
+                    final_embedding_status = (
+                        "pending" if final_embed_text else "skipped"
+                    )
 
                 # F-SCHEMA-GAP: 新增 (含无既有单可合并的 patch) 同样执行契约校验
                 from logbook.engine import fact_engine
@@ -930,15 +1140,18 @@ class Database:
                     INSERT INTO shared.records (
                         project_id, dataset_code, parent_id, batch_id,
                         doc_no, entity_name, amount, currency, event_date,
-                        status, payload, embedding, created_at, updated_at
+                        status, payload, embedding, record_hash,
+                        embedding_text_hash, embedding_status, created_at, updated_at
                     ) VALUES (
                         $1, $2, $3, $4,
                         $5, $6, $7, $8, $9,
-                        $10, $11::jsonb, $12::vector, $13, $14
+                        $10, $11::jsonb, $12::vector, $13,
+                        $14, $15, $16, $17
                     )
                     RETURNING id, project_id, dataset_code, parent_id, batch_id,
                               doc_no, entity_name, amount, currency, event_date,
-                              status, payload, created_at, updated_at;
+                              status, payload, created_at, updated_at,
+                              embedding_status AS _embedding_status;
                 """
                 res = await conn.fetchrow(
                     insert_sql,
@@ -954,6 +1167,9 @@ class Database:
                     final_status,
                     json.dumps(final_payload, ensure_ascii=False),
                     vec_literal,
+                    final_record_hash,
+                    final_embedding_hash,
+                    final_embedding_status,
                     record.created_at,
                     record.updated_at,
                 )
@@ -963,75 +1179,129 @@ class Database:
                 return d
 
     async def bulk_import_records(self, records: list[DataRecord]) -> int:
-        """批量导入通用事实数据行 (事务内批处理)。返回成功入库条数。"""
-        await self.ensure_datasets_and_records_schema()
+        """兼容入口：委托统一批量 upsert，返回本次受理记录总数。"""
+
         if not records:
             return 0
-        insert_sql = """
-            INSERT INTO shared.records (
-                project_id, dataset_code, parent_id, batch_id,
-                doc_no, entity_name, amount, currency, event_date,
-                status, payload, embedding, created_at, updated_at
-            ) VALUES (
-                $1, $2, $3, $4,
-                $5, $6, $7, $8, $9,
-                $10, $11::jsonb, $12::vector, $13, $14
-            );
-        """
-        count = 0
+        result = await self.bulk_upsert_records(records)
+        return int(result["total"])
+
+    async def get_bulk_write_states(
+        self,
+        records: list[DataRecord],
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """读取批量记录当前的写入状态，供嵌入前跳过与写入去重复用。"""
+
+        if not records:
+            return {}
+        await self.ensure_datasets_and_records_schema()
+        project_id = records[0].project_id
+        dataset_codes = list({record.dataset_code for record in records})
+        doc_nos = [record.doc_no for record in records if record.doc_no]
+        if not doc_nos:
+            return {}
         async with self._pool.acquire() as conn:
-            async with conn.transaction():
-                for code in list({r.dataset_code for r in records}):
-                    await conn.execute("""
-                        INSERT INTO shared.datasets (code, name, category, field_schema)
-                        VALUES ($1, $1, 'custom', '[]'::jsonb)
-                        ON CONFLICT (code) DO NOTHING;
-                    """, code)
-                for r in records:
-                    ev_date = r.event_date
-                    if isinstance(ev_date, str):
-                        cleaned = ev_date.strip().replace("/", "-")
-                        if len(cleaned) == 8 and cleaned.isdigit():
-                            ev_date = date(int(cleaned[:4]), int(cleaned[4:6]), int(cleaned[6:8]))
-                        else:
-                            ev_date = date.fromisoformat(cleaned[:10])
-                    vec_literal = f"[{','.join(str(x) for x in r.embedding)}]" if r.embedding else None
-                    await conn.execute(
-                        insert_sql,
-                        r.project_id,
-                        r.dataset_code,
-                        r.parent_id,
-                        r.batch_id,
-                        r.doc_no,
-                        r.entity_name,
-                        r.amount,
-                        r.currency,
-                        ev_date,
-                        r.status,
-                        json.dumps(r.payload, ensure_ascii=False),
-                        vec_literal,
-                        r.created_at,
-                        r.updated_at,
-                    )
-                    count += 1
-        return count
+            rows = await conn.fetch(
+                """
+                SELECT id, project_id, parent_id, batch_id, dataset_code, doc_no,
+                       entity_name, amount, currency, event_date, status, payload,
+                       record_hash, embedding_text_hash,
+                       embedding IS NOT NULL AS has_embedding,
+                       embedding_status
+                FROM shared.records
+                WHERE project_id = $1
+                  AND dataset_code = ANY($2)
+                  AND doc_no = ANY($3);
+                """,
+                project_id,
+                dataset_codes,
+                doc_nos,
+            )
+        states: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            state = dict(row)
+            payload = state.get("payload") or {}
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            state["payload"] = payload
+            if not state.get("record_hash"):
+                state["record_hash"] = record_content_hash(state)
+            has_embedding = bool(state.get("has_embedding"))
+            if has_embedding and not state.get("embedding_text_hash"):
+                state["embedding_text_hash"] = embedding_text_hash(
+                    extract_record_embed_text(state)
+                )
+            states[(state["dataset_code"], state["doc_no"])] = state
+        return states
 
     async def bulk_upsert_records(
         self,
         records: list[DataRecord] | str,
         records_alt: list[DataRecord] | None = None,
     ) -> dict:
-        """批量写入或更新通用事实单据 (单事务批处理，支持同单号幂等更新)。返回统计字典。"""
-        # 兼容 (records) 与历史 (project, records) 双形态调用防呆
+        """受限单写者队列保护的批量写入入口。"""
+
         actual_records: list[DataRecord] = records_alt if isinstance(records, str) and records_alt is not None else records  # type: ignore
+        operation_started = stage_timer()
+        if not actual_records:
+            return await self._bulk_upsert_records_impl(
+                actual_records,
+                operation_started=operation_started,
+                queue_wait_ms=0.0,
+            )
+        async with self._write_gate() as queue_wait_ms:
+            return await self._bulk_upsert_records_impl(
+                actual_records,
+                operation_started=operation_started,
+                queue_wait_ms=queue_wait_ms,
+            )
+
+    async def _bulk_upsert_records_impl(
+        self,
+        actual_records: list[DataRecord],
+        *,
+        operation_started: Any,
+        queue_wait_ms: float,
+    ) -> dict:
+        """批量写入或更新通用事实单据 (单事务批处理，支持同单号幂等更新)。"""
+
         await self.ensure_datasets_and_records_schema()
         if not actual_records:
-            return {"inserted": 0, "updated": 0, "total": 0}
+            return {
+                "inserted": 0,
+                "updated": 0,
+                "skipped": 0,
+                "total": 0,
+                "duration_ms": operation_started.ms(),
+            }
+        if len(actual_records) > BULK_MAX_RECORDS:
+            raise ValueError(
+                f"批量写入最多允许 {BULK_MAX_RECORDS} 条记录，"
+                "请拆分为多个批次后重试。"
+            )
 
-        inserted_cnt = 0
-        updated_cnt = 0
+        for record in actual_records:
+            if not record.record_hash:
+                record.record_hash = record_content_hash(record)
+            if record.embedding_text_hash is None:
+                record.embedding_text_hash = embedding_text_hash(
+                    extract_record_embed_text(record)
+                )
+            if record.embedding_status is None:
+                record.embedding_status = (
+                    "ready"
+                    if record.embedding is not None
+                    else (
+                        "pending"
+                        if extract_record_embed_text(record)
+                        else "skipped"
+                    )
+                )
 
-        async with self._pool.acquire() as conn:
+        inserted_cnt = updated_cnt = skipped_cnt = 0
+
+        async with self._data_connection() as (conn, pool_wait_ms):
+            validation_started = stage_timer()
             async with conn.transaction():
                 for code in list({r.dataset_code for r in actual_records}):
                     await conn.execute("""
@@ -1046,30 +1316,63 @@ class Database:
                     await fact_engine.validate_payload_schema(
                         r.dataset_code, r.payload or {}, conn=conn
                     )
+                validation_ms = validation_started.ms()
 
                 proj = actual_records[0].project_id
                 dataset_codes = list({r.dataset_code for r in actual_records})
                 doc_nos = [r.doc_no for r in actual_records]
 
+                # 与单条 upsert 相同的事实键锁；固定顺序降低并发导入死锁概率。
+                # 先取锁再读取当前状态，避免嵌入预检后状态已变化的竞态。
+                lock_keys = sorted(
+                    {(record.dataset_code, record.doc_no) for record in actual_records}
+                )
+                for dataset_code, record_doc_no in lock_keys:
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"logbook:record:doc:{proj}:{dataset_code}:{record_doc_no}",
+                    )
+
                 # OPT-32: 采用 (dataset_code, doc_no) 复合键匹配，支持同批次多数据集与杜绝跨数据集覆盖
+                existing_query_started = stage_timer()
                 existing_rows = await conn.fetch(
                     """
-                    SELECT id, dataset_code, doc_no FROM shared.records
+                    SELECT id, project_id, parent_id, batch_id, dataset_code, doc_no,
+                           entity_name, amount, currency, event_date, status, payload,
+                           record_hash, embedding_text_hash,
+                           embedding IS NOT NULL AS has_embedding
+                    FROM shared.records
                     WHERE project_id = $1 AND dataset_code = ANY($2) AND doc_no = ANY($3);
                     """,
                     proj, dataset_codes, doc_nos
                 )
-                existing_map = {(row["dataset_code"], row["doc_no"]): row["id"] for row in existing_rows}
+                existing_map: dict[tuple[str, str], dict[str, Any]] = {}
+                for row in existing_rows:
+                    state = dict(row)
+                    payload = state.get("payload") or {}
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    state["payload"] = payload
+                    if not state.get("record_hash"):
+                        state["record_hash"] = record_content_hash(state)
+                    if state.get("has_embedding") and not state.get("embedding_text_hash"):
+                        state["embedding_text_hash"] = embedding_text_hash(
+                            extract_record_embed_text(state)
+                        )
+                    existing_map[(state["dataset_code"], state["doc_no"])] = state
+                existing_query_ms = existing_query_started.ms()
 
                 insert_sql = """
                     INSERT INTO shared.records (
                         project_id, dataset_code, parent_id, batch_id,
                         doc_no, entity_name, amount, currency, event_date,
-                        status, payload, embedding, created_at, updated_at
+                        status, payload, embedding, record_hash,
+                        embedding_text_hash, embedding_status, created_at, updated_at
                     ) VALUES (
                         $1, $2, $3, $4,
                         $5, $6, $7, $8, $9,
-                        $10, $11::jsonb, $12::vector, $13, $14
+                        $10, $11::jsonb, $12::vector, $13,
+                        $14, $15, $16, $17
                     )
                     ON CONFLICT (project_id, dataset_code, doc_no) DO UPDATE
                     SET parent_id = EXCLUDED.parent_id,
@@ -1080,9 +1383,25 @@ class Database:
                         event_date = EXCLUDED.event_date,
                         status = EXCLUDED.status,
                         payload = EXCLUDED.payload,
-                        embedding = COALESCE(EXCLUDED.embedding, shared.records.embedding),
-                        updated_at = NOW()
-                    RETURNING (xmax = 0) AS inserted;
+                        embedding = CASE
+                            WHEN EXCLUDED.embedding IS NULL
+                                 AND shared.records.embedding IS NOT NULL
+                                 AND shared.records.embedding_text_hash
+                                     IS NOT DISTINCT FROM EXCLUDED.embedding_text_hash
+                            THEN shared.records.embedding
+                            ELSE EXCLUDED.embedding
+                        END,
+                        record_hash = EXCLUDED.record_hash,
+                        embedding_text_hash = EXCLUDED.embedding_text_hash,
+                        embedding_status = CASE
+                            WHEN EXCLUDED.embedding IS NULL
+                                 AND shared.records.embedding IS NOT NULL
+                                 AND shared.records.embedding_text_hash
+                                     IS NOT DISTINCT FROM EXCLUDED.embedding_text_hash
+                            THEN 'ready'
+                            ELSE EXCLUDED.embedding_status
+                        END,
+                        updated_at = NOW();
                 """
 
                 update_sql = """
@@ -1095,11 +1414,34 @@ class Database:
                         event_date = $7,
                         status = $8,
                         payload = $9::jsonb,
-                        embedding = COALESCE($10::vector, shared.records.embedding),
+                        embedding = CASE
+                            WHEN $15 THEN shared.records.embedding
+                            ELSE $10::vector
+                        END,
+                        record_hash = $12,
+                        embedding_text_hash = $13,
+                        embedding_status = CASE
+                            WHEN $15 THEN 'ready'
+                            ELSE $14
+                        END,
                         updated_at = NOW()
                     WHERE id = $1 AND project_id = $11;
                 """
 
+                vector_update_sql = """
+                    UPDATE shared.records
+                    SET embedding = $1::vector,
+                        embedding_text_hash = $2,
+                        embedding_status = $3,
+                        updated_at = NOW()
+                    WHERE id = $4 AND project_id = $5;
+                """
+
+                write_started = stage_timer()
+                insert_params: list[tuple[Any, ...]] = []
+                update_params: list[tuple[Any, ...]] = []
+                vector_update_params: list[tuple[Any, ...]] = []
+                new_keys: set[tuple[str, str | None]] = set()
                 for r in actual_records:
                     ev_date = r.event_date
                     if isinstance(ev_date, str):
@@ -1113,10 +1455,34 @@ class Database:
 
                     # 子记录（parent_id 非空）同样按 (dataset_code, doc_no) 幂等更新，
                     # 否则切片等派生数据重跑会撞唯一索引而中断。
-                    target_id = existing_map.get((r.dataset_code, r.doc_no))
-                    if target_id is not None:
-                        await conn.execute(
-                            update_sql,
+                    state = existing_map.get((r.dataset_code, r.doc_no))
+                    if state is not None:
+                        target_id = state["id"]
+                        content_same = (
+                            state["record_hash"] is not None
+                            and state["record_hash"] == r.record_hash
+                        )
+                        if content_same and r.embedding is None:
+                            skipped_cnt += 1
+                            continue
+                        vector_current = (
+                            state["has_embedding"]
+                            and state["embedding_text_hash"] is not None
+                            and state["embedding_text_hash"] == r.embedding_text_hash
+                        )
+                        if content_same and vector_current:
+                            skipped_cnt += 1
+                            continue
+                        if content_same and r.embedding is not None:
+                            vector_update_params.append((
+                                vec_literal,
+                                r.embedding_text_hash,
+                                r.embedding_status,
+                                target_id,
+                                r.project_id,
+                            ))
+                            continue
+                        update_params.append((
                             target_id,
                             r.parent_id,
                             r.batch_id,
@@ -1128,12 +1494,18 @@ class Database:
                             json.dumps(r.payload, ensure_ascii=False),
                             vec_literal,
                             r.project_id,
-                            timeout=BULK_STATEMENT_TIMEOUT,
-                        )
-                        updated_cnt += 1
+                            r.record_hash,
+                            r.embedding_text_hash,
+                            r.embedding_status,
+                            bool(
+                                r.embedding is None
+                                and state.get("has_embedding")
+                                and state.get("embedding_text_hash")
+                                == r.embedding_text_hash
+                            ),
+                        ))
                     else:
-                        res = await conn.fetchrow(
-                            insert_sql,
+                        insert_params.append((
                             r.project_id,
                             r.dataset_code,
                             r.parent_id,
@@ -1146,16 +1518,93 @@ class Database:
                             r.status,
                             json.dumps(r.payload, ensure_ascii=False),
                             vec_literal,
+                            r.record_hash,
+                            r.embedding_text_hash,
+                            r.embedding_status,
                             r.created_at,
                             r.updated_at,
-                            timeout=BULK_STATEMENT_TIMEOUT,
-                        )
-                        if res and res["inserted"]:
-                            inserted_cnt += 1
-                        else:
-                            updated_cnt += 1
+                        ))
+                        new_keys.add((r.dataset_code, r.doc_no))
 
-        return {"inserted": inserted_cnt, "updated": updated_cnt, "total": len(actual_records)}
+                if insert_params:
+                    await conn.executemany(
+                        insert_sql,
+                        insert_params,
+                        timeout=BULK_STATEMENT_TIMEOUT,
+                    )
+                if update_params:
+                    await conn.executemany(
+                        update_sql,
+                        update_params,
+                        timeout=BULK_STATEMENT_TIMEOUT,
+                    )
+                if vector_update_params:
+                    await conn.executemany(
+                        vector_update_sql,
+                        vector_update_params,
+                        timeout=BULK_STATEMENT_TIMEOUT,
+                    )
+                if operation_started.ms() / 1000 > BULK_TOTAL_TIMEOUT:
+                    raise TimeoutError(
+                        f"批量写入超过整批预算 {BULK_TOTAL_TIMEOUT:.1f}s，事务已回滚。"
+                    )
+                inserted_cnt = len(new_keys)
+                updated_cnt = (
+                    len(update_params)
+                    + len(vector_update_params)
+                    + len(insert_params)
+                    - len(new_keys)
+                )
+                write_group_count = sum(
+                    1
+                    for group in (insert_params, update_params, vector_update_params)
+                    if group
+                )
+                write_ms = write_started.ms()
+                commit_started = stage_timer()
+            commit_ms = commit_started.ms()
+
+        duration_ms = operation_started.ms()
+        result = {
+            "inserted": inserted_cnt,
+            "updated": updated_cnt,
+            "skipped": skipped_cnt,
+            "total": len(actual_records),
+            "duration_ms": duration_ms,
+            "stage_timings": {
+                "write_queue_wait_ms": queue_wait_ms,
+                "pool_wait_ms": pool_wait_ms,
+                "validation_ms": validation_ms,
+                "existing_query_ms": existing_query_ms,
+                "write_ms": write_ms,
+                "commit_ms": commit_ms,
+                "existing_state_queries": 1,
+                "lock_statements": len(lock_keys),
+                "write_groups": write_group_count,
+                "total_ms": duration_ms,
+            },
+        }
+        log_event(
+            logger,
+            logging.INFO,
+            "database.bulk_complete",
+            records=len(actual_records),
+            write_queue_wait_ms=queue_wait_ms,
+            pool_wait_ms=pool_wait_ms,
+            write_concurrency=BULK_WRITE_CONCURRENCY,
+            inserted=inserted_cnt,
+            updated=updated_cnt,
+            skipped=skipped_cnt,
+            validation_ms=validation_ms,
+            existing_query_ms=existing_query_ms,
+            write_ms=write_ms,
+            commit_ms=commit_ms,
+            existing_state_queries=1,
+            lock_statements=len(lock_keys),
+            write_groups=write_group_count,
+            duration_ms=duration_ms,
+        )
+        return result
 
     async def query_records(
         self,

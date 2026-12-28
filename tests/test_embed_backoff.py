@@ -1,16 +1,6 @@
 """向量化批处理的重试退避单测 (纯函数, 不触网)。"""
 
-import importlib.util
-import sys
-from pathlib import Path
-
-_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "embed_chunks.py"
-_SPEC = importlib.util.spec_from_file_location("embed_chunks", _SCRIPT)
-_MOD = importlib.util.module_from_spec(_SPEC)
-sys.modules["embed_chunks"] = _MOD
-_SPEC.loader.exec_module(_MOD)
-
-backoff = _MOD._backoff_delay
+from logbook.vector import _backoff_delay as backoff
 
 
 def test_backoff_grows_exponentially():

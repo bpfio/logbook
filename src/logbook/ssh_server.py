@@ -20,6 +20,7 @@ from typing import Optional
 import asyncssh
 
 from logbook.migrate import up_with_retry
+from logbook.observability import configure_logging
 
 logger = logging.getLogger("logbook.ssh")
 
@@ -746,10 +747,7 @@ async def start_sse_server(host: str = "0.0.0.0", port: int = 8000, server_holde
 
 
 async def run_server():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    configure_logging()
     if os.getenv("LOGBOOK_AUTO_MIGRATE", "1") != "0":
         logger.info("Verifying database migrations before binding SSH...")
         migration_result = await up_with_retry()

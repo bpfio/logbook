@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (110)
+## 一、任务台账 (111)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-BULK-UPG-1228 | closed | fix | 大数据批量写入与向量化可靠性、吞吐及结构化日志升级 | 本次提交 | 统一嵌入结果/文本提取，增加共享 HTTP 客户端、受限并发、Retry-After、抖动冷却、熔断与时间预算，严格模式不再静默漏向量；迁移 25 增加记录/正文哈希与向量状态，相同内容跳过、非文本变更保留向量、正文变化清除旧向量；数据库新增/更新/仅向量更新改 `executemany()`，补事实键锁、最大批次数和整批预算；针对生产 8 路并发占满 3 连接导致只读 SQL 排队，增加默认单写者队列、60s 写队列超时、30s 连接池获取超时及 queue/pool/SQL 分段日志，空的客户端 `TimeoutError` 改为明确 `TIMEOUT` 阶段错误；JSON 日志带 request_id、阶段 started/completed、向量延迟分位、数据库查询/锁/写入分组，离线任务记录剩余量并原子写检查点；补向量入口收敛，旧入口兼容转发；隔离 PostgreSQL 17 与 18.6 全新迁移 01–25 成功且二次执行为 applied=[]，非集成 **170 passed**，两版数据库完整集成均 **39 passed / 2 failed**（两项搜索断言在改造前基线上同样失败，属既有检索测试问题）；两组全新库 3 次中位压测覆盖新增/更新/内容跳过/仅补向量，真实向量接口与生产均未触碰 |
 | L-STATE-1226 | closed | docs | 保存 0.9.5 全量会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-26.md`: 归档提交链 d023768→a1de443、Streamable HTTP、SSH 关闭、原子 upsert、Schema fail-closed、精排回退、离线构建与生产切换、9 工具 MCP 验证、金标 0.9231/0.6949、rerank 逐题诊断（先聚合后精排丢失 75 字片段上下文，片段级原型恢复第 1）、可靠性未决 7 项与回滚入口；生产 0.9.5，工作区同步 origin/main (DEV-2026-12-26-06) |
 | L-DEPLOY-095 | closed | release | 0.9.5 生产部署：Streamable HTTP `/mcp`、安全与写入加固、精排关闭 | 本次提交 | QNAP NAS 无外网，采用 `FROM logbook:0.9.4` 离线继承依赖并覆盖 0.9.5 源码构建，镜像 ID `e4eb90bbd62c`; 备份 `backups/logbook_pre_0.9.5_20261226_1255.dump` (83MB, PGDMP) + `compose.yaml.bak_095`; `compose down/up` 双容器重建; 验收: 双容器 0.9.5/pg18 running restarts=0, 应用内存 89.51/512MiB, PG 196.9/256MiB, migrations=24/records=23724/projects=36 不变; `/health` 返回 version=0.9.5、mcp_endpoint=/mcp、transports=[streamable-http,sse]; 官方 `mcp.Client` 经 `/mcp` 列出 9 工具，`record_search.rerank.default=false`，实查“税收征管法对滞纳金”首条命中《中华人民共和国税收征收管理法》; `password_auth=False`; doctor 全绿（身份归属提示未设置属预期），`check_search_plan` PASS（gin/docno/trgm=yes），金标 recall@5=0.9231/MRR@5=0.6949 且 rerank=false; 部署后日志零 error (DEV-2026-12-26-05) |
 | L-RERANK-OFF-1226 | closed | fix | 生产复测否决默认精排，恢复默认关闭 | 本次提交 | 生产只读金标对比: `--no-rerank` recall@5=0.9231 / MRR@5=0.6949，`--rerank` (w=0.4) 0.8462 / 0.6231，负收益明确; 按用户裁决恢复 `record_search`、`run_eval`、`logbook eval` 默认关闭，仅在显式 `rerank=true`/`--rerank` 时启用; 未改精排算法与权重，生产仍为 0.9.4，未部署 (DEV-2026-12-26-04) |

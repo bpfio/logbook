@@ -103,11 +103,14 @@ Logbook 原生实现全套 MCP 2.x 规范，彻底摒弃过度工程化，全面
 0.9.0 起为**单用户模式**：行级安全关闭，身份只做审计标注，不再有角色与群组权限层。
 
 ### 1. 通用事实表操作原语 (Universal Fact Engine)
-* `record_upsert(project, dataset_code, doc_no, payload, ...)`：原子登记/更新业务事实单据（数据集 JSON Schema 契约：必填字段与类型约束；自动生成 768 维语义向量）
-* `records_bulk_upsert(project, records)`：单事务批量原子入库（复合键 `(dataset_code, doc_no)` 幂等更新）
+* `record_upsert(project, dataset_code, doc_no, payload, with_embedding=False, ...)`：原子登记/更新业务事实单据（数据集 JSON Schema 契约：必填字段与类型约束）；需要同步向量时显式开启，失败不会伪装成完整成功
+* `records_bulk_upsert(project, records, with_embedding=False, strict_embedding=False)`：单事务批量写入（复合键 `(dataset_code, doc_no)` 幂等更新）；默认建议先快速入库再离线补向量，同步模式使用受限并发并回显 stages、失败原因与完整性状态
 * `record_query(project, dataset_code, status, doc_no, ...)`：结构化多维事实查询（支持状态数组、时间范围、金额范围与字段投影）
 * `record_search(project, query, dataset_code, limit, min_score, search_mode, rerank, aggregate_parent)`：768 维向量 + 全文双通道检索；`search_mode` 缺省为 `hybrid`（RRF 融合；文号精确命中单独加权至首位，空格分隔的关键词走子串 OR），可选 `legacy`（向量优先）/`semantic`/`fulltext`；`rerank` 缺省关闭，传 `true` 可启用，未配置 `RERANK_API_KEY` 或调用失败时保留原序并回显 `rerank=false`；`aggregate_parent=true` 时条款结果按父法规聚合（保留最高分片段并回显命中片数）；响应回显 `search_mode`、`embedding_source`、`rerank`、`aggregated`
 * `record_stats(project, dataset_code, status, ...)`：单表直查条件聚合统计（总数、总金额、状态分布等，时延 ~3ms）
+
+大数据写入、向量补齐、结构化日志和隔离压测的升级说明见
+[docs/BULK_WRITE_UPGRADE_2026-12-28.md](docs/BULK_WRITE_UPGRADE_2026-12-28.md)。
 
 ### 2. 元数据字典与项目治理
 * `dataset_manage(action, dataset_code, name, schema, ...)`：业务数据集元数据与 JSON Schema 契约治理 (`register`, `update_schema`, `list`)

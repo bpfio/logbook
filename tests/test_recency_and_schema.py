@@ -190,6 +190,12 @@ async def test_bulk_upsert_enforces_schema_at_db_layer():
                 DataRecord(
                     project_id=PROJ,
                     dataset_code=STRICT_DS,
+                    doc_no="BULK-STRICT-VALID",
+                    payload={"ok": "valid"},
+                ),
+                DataRecord(
+                    project_id=PROJ,
+                    dataset_code=STRICT_DS,
                     doc_no="BULK-STRICT-1",
                     payload={"ok": "v1", "extra": "x"},
                 )
@@ -198,6 +204,10 @@ async def test_bulk_upsert_enforces_schema_at_db_layer():
             PROJ, dataset_code=STRICT_DS, doc_no="BULK-STRICT-1"
         )
         assert rows == []
+        valid_rows = await db.query_records(
+            PROJ, dataset_code=STRICT_DS, doc_no="BULK-STRICT-VALID"
+        )
+        assert valid_rows == []
     finally:
         async with db._pool.acquire() as conn:
             await conn.execute("DELETE FROM shared.records WHERE project_id = $1", PROJ)

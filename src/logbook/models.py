@@ -143,6 +143,10 @@ class DataRecord(BaseModel):
 
     # 语义检索向量 (768 维，讯飞星火 MaaS / 本地降级向量)
     embedding: list[float] | None = Field(default=None, description="768 维语义向量")
+    embedding_text_hash: str | None = Field(default=None, exclude=True)
+    embedding_status: str | None = Field(default=None, exclude=True)
+    embedding_requested: bool = Field(default=False, exclude=True)
+    record_hash: str | None = Field(default=None, exclude=True)
 
     created_at: datetime = Field(default_factory=get_beijing_now)
     updated_at: datetime = Field(default_factory=get_beijing_now)
