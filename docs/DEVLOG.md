@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (115)
+## 一、任务台账 (116)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-STATE-1229F | closed | docs | 保存 2026-12-29 全量会话状态总归档 | 本次提交 | 新增 `docs/session_state_2026-12-29_final.md`：跨主题归档批量导入修复、向量网关调整、服务端镜像部署、MCP 工具无签名变化、精排与百炼嵌入选型、提交链 `388f2fb→53a8b47→d5871c8→2d4f2f9→2186b12→58512b6`、最新只读快照（镜像 `0.9.5-vgw-2186b12`、双容器 restarts=0、/health 200、records/projects/datasets/migrations 31,564/40/27/25、novel_corpus 7,785/7,787、全库缺失向量 9,649 条、novel_corpus 7,785 条全部 pending 且无向量、日志错误 0）、回滚备份、操作教训与待办；同时在两份历史状态文档补充最新权威索引 |
 | L-DEPLOY-VGW-1229 | closed | release | 部署向量超时重试与分阶段超时服务端镜像 | 本次提交 | 在 QNAP 基于 `logbook:0.9.5-bulkfix-53a8b47` 离线覆盖当前 `src/` 构建 `logbook:0.9.5-vgw-2186b12`（镜像 ID `1b2631f402cf`，`vector.py` SHA256 与本地提交一致），备份 Compose 为 `compose.yaml.bak_vgw_20261229_101848` 后设置镜像与 `EMBEDDING_CONNECT_TIMEOUT=5`，执行双容器 `down/up`；验收双容器 running/restarts=0、`/health` 200、运行时超时 read=40/connect=5/write=15/pool=5、真实嵌入 HTTP 200/768 维/1 次尝试/24.7 秒、MCP `record_stats` 成功、records/projects/datasets/migrations/novel_corpus 保持 31,564/40/27/25/7,785、迁移 adopt/applied 为空、日志 ERROR/TRACEBACK/OOM=0 |
 | L-STATE-1229V | closed | docs | 保存向量网关诊断、生产调参与候选模型会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-29_vector_gateway.md`：归档讯飞免费 Qwen3-Embedding-8B/768 维实测（24~30s，网络与鉴权正常）、生产将读超时 12→40 秒并启用批量并发 8、单条与端到端向量检索恢复、8 路 8/8 成功但有 3 次 40 秒后重试、数据与容器验收、Compose 备份回滚、本地分阶段超时与读超时可重试代码、173 项非集成测试；同时保存精排 API/DeepSeek 1214 适配判断与百炼文本向量模型、免费额度和 Coding Plan 边界 |
 | L-STATE-1229 | closed | docs | 保存批量导入修复与生产部署全量会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-29.md`：归档 `388f2fb → 53a8b47 → d5871c8` 提交链、结构化日志与写入队列、向量并发/限流/严格模式、哈希去重与迁移 25、170 项单测、PG17/18.6 验证、基线与改造逐项压测、QNAP 生产镜像/备份/迁移事故处理/回滚步骤，以及 2026-12-29 运行快照（双容器运行约 12h/restarts=0、migrations=25、records=31,564、novel_corpus=7,785/7,787、JSON 日志与 ERROR=0）；明确向量网关 `ReadTimeout`、剩余两条语料和 doctor trigram 提示为未决项 |
@@ -207,6 +208,25 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-29-03] 保存全量会话状态总归档 — ✅ 闭环
+
+**归档**: `docs/session_state_2026-12-29_final.md`。
+
+**范围**: 合并本轮批量导入修复、向量网关诊断与调整、服务端镜像构建部署、
+MCP 工具影响判断、精排与嵌入模型选型、生产最新只读快照、回滚入口和操作
+经验，并给两份历史状态文档补充总归档索引。
+
+**当前状态**: 生产镜像 `logbook:0.9.5-vgw-2186b12`，双容器 `restarts=0`，
+`/health` 200，明确参数 read=40/connect=5/batch concurrency=8，数据
+31,564 records / 40 projects / 27 datasets / 25 migrations，日志错误 0。
+`novel_corpus` 为 7,785/7,787，其中 7,785 条 `embedding IS NULL` 且状态为
+`pending`，全库共 9,649 条记录缺少向量。
+
+**待办**: 补齐最后两条语料、补跑缺失向量、观察 8 并发重试率和 429、评估
+百炼 `qwen3.7-text-embedding-flash`、保持精排默认关闭、稳定后清理临时构建目录。
 
 ---
 
