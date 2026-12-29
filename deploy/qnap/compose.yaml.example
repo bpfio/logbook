@@ -58,13 +58,13 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 2G
     environment:
       - POSTGRES_DB=logbook
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD=${LOGBOOK_DB_PASSWORD}
       - TZ=Asia/Shanghai
-    command: postgres -c shared_buffers=32MB -c max_connections=20 -c timezone=Asia/Shanghai
+    command: postgres -c shared_buffers=1GB -c effective_cache_size=3GB -c work_mem=32MB -c maintenance_work_mem=256MB -c checkpoint_timeout=15min -c checkpoint_completion_target=0.9 -c max_connections=20 -c timezone=Asia/Shanghai
     volumes:
       - ./pgdata:/var/lib/postgresql
       - ../../sql:/docker-entrypoint-initdb.d:ro
