@@ -6,31 +6,38 @@
 768 维输出均正常，当前问题是免费实例推理排队导致单次响应约 24 至 30 秒。
 生产原先 12 秒读超时会在结果返回前中断请求。
 
-生产已经将 `EMBEDDING_TIMEOUT` 调整为 40 秒，并新增
-`EMBEDDING_BATCH_CONCURRENCY=8`。单条嵌入和端到端检索均已恢复，8 条并发
-探针全部成功，但免费实例已接近当前并发和能力边界。
+生产已经将 `EMBEDDING_TIMEOUT` 调整为 40 秒，新增
+`EMBEDDING_CONNECT_TIMEOUT=5` 与 `EMBEDDING_BATCH_CONCURRENCY=8`，并
+部署包含分阶段超时与读超时重试的 `logbook:0.9.5-vgw-2186b12` 镜像。
+单条嵌入和端到端检索均已恢复，8 条并发探针全部成功，但免费实例已接近
+当前并发和能力边界。
 
 ## 二、当前生产状态
 
 | 项目 | 状态 |
 |---|---|
-| 应用镜像 | `logbook:0.9.5-bulkfix-53a8b47` |
+| 应用镜像 | `logbook:0.9.5-vgw-2186b12`（ID `1b2631f402cf`，源码 `2186b12`） |
 | PostgreSQL | `pgvector/pgvector:pg18` |
 | `/health` | 200，版本 `0.9.5` |
 | 容器重启 | app `restarts=0`，postgres `restarts=0` |
 | `EMBEDDING_TIMEOUT` | `40` |
+| `EMBEDDING_CONNECT_TIMEOUT` | `5` |
 | `EMBEDDING_BATCH_CONCURRENCY` | `8` |
 | `EMBEDDING_BATCH_MAX_SECONDS` | `300`，本次未调整 |
 | 记录数 | 31,564 |
 | 项目数与数据集数 | 40 / 27 |
 | 数据库迁移 | 25 |
 
-生产配置备份：
+最近一次镜像部署的 Compose 备份：
+
+`/share/CACHEDEV1_DATA/Container/logbook/compose.yaml.bak_vgw_20261229_101848`
+
+上一轮环境变量调整的 Compose 备份：
 
 `/share/CACHEDEV1_DATA/Container/logbook/compose.yaml.bak_embedding_20261229_100726`
 
-本次生产操作只修改 Compose 环境变量并按共享网络命名空间要求执行双容器
-`down/up`。没有数据库迁移、业务数据写入或镜像替换。
+镜像切换按共享网络命名空间要求执行了双容器 `down/up`。没有数据库迁移
+或业务数据写入。两轮调整的完整记录见下文第五节。
 
 ## 三、模型与网络证据
 
@@ -79,7 +86,7 @@
 
 ## 五、代码与配置变更
 
-当前工作区相对生产镜像的代码变更：
+本轮代码与配置变更，已随提交 `2186b12` 进入生产镜像：
 
 - `src/logbook/vector.py`：
   - `DEFAULT_TIMEOUT=40.0`。
@@ -96,8 +103,40 @@
 Python 层未设置环境变量时的批量并发安全缺省仍为 4，生产通过 Compose 显式
 设置为 8。
 
-本轮生产镜像没有替换。当前生产镜像已经允许超时重试；本地新增的独立连接
-超时和分阶段客户端仍待后续镜像部署。
+### 生产镜像部署（2026-12-29）
+
+目标是把包含分阶段超时的提交 `2186b12` 部署到生产。QNAP 无法访问外网，
+因此在部署目录下建立临时构建上下文
+`/share/CACHEDEV1_DATA/Container/logbook/build_vgw_2186b12`，以现有
+`logbook:0.9.5-bulkfix-53a8b47` 为基础镜像，仅覆盖当前 `src/`，不安装新
+依赖，不访问外网。
+
+| 项目 | 结果 |
+|---|---|
+| 新镜像 | `logbook:0.9.5-vgw-2186b12` |
+| 镜像 ID | `1b2631f402cf7573cdb815dd057d7a0e2afb95c3da4cc3cdbc1a680e6a166673` |
+| 基础镜像 | `logbook:0.9.5-bulkfix-53a8b47`（ID `83500c3fddc9`） |
+| 镜像内 `vector.py` SHA256 | `4a62364cbebfc2ffb9ef571e5bd78ff64b6a1965c08b08380ba6a818c67c14e5`，与本地一致 |
+| 构建期断言 | `DEFAULT_TIMEOUT=40.0`、`DEFAULT_CONNECT_TIMEOUT=5.0` |
+| Compose 备份 | `compose.yaml.bak_vgw_20261229_101848` |
+| 旧镜像 | `logbook:0.9.5-bulkfix-53a8b47` 保留 |
+
+Compose 切换镜像标签并显式设置 `EMBEDDING_CONNECT_TIMEOUT=5`，
+`docker compose config --quiet` 返回 0，随后执行双容器 `down/up`。
+
+部署后验收：
+
+- app 与 postgres 均 `running`、`restarts=0`。
+- `/health` 返回 HTTP 200，版本 `0.9.5`。
+- 运行时环境为 `EMBEDDING_TIMEOUT=40`、`EMBEDDING_CONNECT_TIMEOUT=5`、
+  `EMBEDDING_BATCH_CONCURRENCY=8`；`_http_timeout(40)` 实测
+  connect/read/write/pool 为 5/40/15/5。
+- 真实嵌入探针返回 `source=spark_maas`、768 维、`attempts=1`、
+  `latency_ms=24683.9`、HTTP 200。
+- MCP `/rpc` 调用 `record_stats` 返回 `success=true`。
+- 数据基线保持 records 31,564、projects 40、datasets 27、迁移 25、
+  `novel_corpus` 7,785；启动迁移 `adopted=[] applied=[]`。
+- 启动与验收期间日志 ERROR、TRACEBACK、OOM 计数为 0。
 
 验证结果：非集成测试 **173 passed，41 deselected**。
 
@@ -138,11 +177,14 @@ Completions 和 JSON 输出，未提供可直接替换当前客户端的原生 r
 
 应用配置回滚：
 
-1. 恢复 `compose.yaml.bak_embedding_20261229_100726`。
+1. 恢复 `compose.yaml.bak_vgw_20261229_101848`，或只把镜像标签改回
+   `logbook:0.9.5-bulkfix-53a8b47` 并删去 `EMBEDDING_CONNECT_TIMEOUT`。
 2. 在 QNAP 部署目录执行双容器 `docker compose down && docker compose up -d`。
 3. 验证 `/health`、两个容器 restart count、环境变量和嵌入探针。
 
-本次没有数据变更，无需数据库回滚。
+旧镜像 `logbook:0.9.5-bulkfix-53a8b47` 仍保留。本次没有数据库迁移或业务
+数据变更，无需数据库回滚。若需回到更早的环境变量版本，可使用
+`compose.yaml.bak_embedding_20261229_100726`。
 
 ## 八、待办
 
@@ -151,5 +193,4 @@ Completions 和 JSON 输出，未提供可直接替换当前客户端的原生 r
 3. 评估百炼通用 API Key 的
    `qwen3.7-text-embedding-flash` 或其他有延迟保障的嵌入服务。
 4. 更换嵌入服务时建立独立向量版本，完成全量重嵌入和金标对比后再切换。
-5. 需要部署本地分阶段超时实现时，再单独构建并切换应用镜像。
-6. 精排继续保持默认关闭，任何模型替换必须先修复片段级精排管线并完成对照评测。
+5. 精排继续保持默认关闭，任何模型替换必须先修复片段级精排管线并完成对照评测。
