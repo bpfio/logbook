@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (113)
+## 一、任务台账 (114)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-STATE-1229V | closed | docs | 保存向量网关诊断、生产调参与候选模型会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-29_vector_gateway.md`：归档讯飞免费 Qwen3-Embedding-8B/768 维实测（24~30s，网络与鉴权正常）、生产将读超时 12→40 秒并启用批量并发 8、单条与端到端向量检索恢复、8 路 8/8 成功但有 3 次 40 秒后重试、数据与容器验收、Compose 备份回滚、本地分阶段超时与读超时可重试代码、173 项非集成测试；同时保存精排 API/DeepSeek 1214 适配判断与百炼文本向量模型、免费额度和 Coding Plan 边界 |
 | L-STATE-1229 | closed | docs | 保存批量导入修复与生产部署全量会话状态 | 本次提交 | 新增 `docs/session_state_2026-12-29.md`：归档 `388f2fb → 53a8b47 → d5871c8` 提交链、结构化日志与写入队列、向量并发/限流/严格模式、哈希去重与迁移 25、170 项单测、PG17/18.6 验证、基线与改造逐项压测、QNAP 生产镜像/备份/迁移事故处理/回滚步骤，以及 2026-12-29 运行快照（双容器运行约 12h/restarts=0、migrations=25、records=31,564、novel_corpus=7,785/7,787、JSON 日志与 ERROR=0）；明确向量网关 `ReadTimeout`、剩余两条语料和 doctor trigram 提示为未决项 |
 | L-DEPLOY-BULKFIX-1228 | closed | release | 部署批量写入队列、结构化日志与迁移 25 到生产 | 本次提交 | 基于 `388f2fb` + 迁移性能修正 `53a8b47` 构建离线镜像 `logbook:0.9.5-bulkfix-53a8b47`（ID `83500c3fddc9`）；先备份 `backups/logbook_pre_bulkfix_20261228_195205.dump`（112MB，PGDMP 头校验通过）与 `compose.yaml.bak_bulkfix_20261228_195205`，记录 31,564 records / 40 projects / 27 datasets / 迁移 24 基线；首次迁移暴露全表 `UPDATE` 在 60s 命令超时下长期占用 `ALTER` 锁，取消后改为纯增量 DDL，设置 `LOGBOOK_COMMAND_TIMEOUT=600`，双容器 `down/up`；验收双容器 running/restarts=0、迁移 01–25、新列与两个索引存在、records=31,564/projects=40/datasets=27 不变、`/health` 200、JSON 结构化日志生效、运行时 write_concurrency=1/queue_timeout=60/pool_timeout=30、部署后 ERROR/TRACEBACK/OOM=0、`novel_corpus` 已观测 7,785 条；doctor 除外部向量网关 ReadTimeout 外全绿，证据与回滚备份均保留 |
 | L-BULK-UPG-1228 | closed | fix | 大数据批量写入与向量化可靠性、吞吐及结构化日志升级 | 本次提交 | 统一嵌入结果/文本提取，增加共享 HTTP 客户端、受限并发、Retry-After、抖动冷却、熔断与时间预算，严格模式不再静默漏向量；迁移 25 增加记录/正文哈希与向量状态，相同内容跳过、非文本变更保留向量、正文变化清除旧向量；数据库新增/更新/仅向量更新改 `executemany()`，补事实键锁、最大批次数和整批预算；针对生产 8 路并发占满 3 连接导致只读 SQL 排队，增加默认单写者队列、60s 写队列超时、30s 连接池获取超时及 queue/pool/SQL 分段日志，空的客户端 `TimeoutError` 改为明确 `TIMEOUT` 阶段错误；JSON 日志带 request_id、阶段 started/completed、向量延迟分位、数据库查询/锁/写入分组，离线任务记录剩余量并原子写检查点；补向量入口收敛，旧入口兼容转发；隔离 PostgreSQL 17 与 18.6 全新迁移 01–25 成功且二次执行为 applied=[]，非集成 **170 passed**，两版数据库完整集成均 **39 passed / 2 failed**（两项搜索断言在改造前基线上同样失败，属既有检索测试问题）；两组全新库 3 次中位压测覆盖新增/更新/内容跳过/仅补向量，真实向量接口与生产均未触碰 |
@@ -205,6 +206,29 @@
 
 | ID | 类别 | 状态 | 事项 |
 |---|---|---|---|
+
+---
+
+## [DEV-2026-12-29-01] 向量网关恢复与生产参数调整 — ✅ 闭环
+
+**问题**: 讯飞免费 `xop3qwen8bembedding` 在生产 12 秒读超时下持续失败，
+检索降级到标题或全文通道。
+
+**根因**: 容器网络、TLS 和凭据均正常；直接请求和 40 秒生产探针均可在
+24 至 30 秒返回 200、768 维且归一化为 1.0 的向量。免费实例推理延迟高于
+原超时，延迟与输入长度无显著关系。
+
+**解决方案**: 生产 Compose 将 `EMBEDDING_TIMEOUT` 从 12 调整为 40，并设置
+`EMBEDDING_BATCH_CONCURRENCY=8`，备份后按共享 netns 要求执行双容器重建。
+本地代码保留分阶段连接超时，并按用户要求允许 `ReadTimeout` 在重试预算内
+重试。
+
+**验证证据**: 生产单条嵌入 24.151 秒成功；`record_search` 返回
+`hybrid_rrf` 和 `title/vector` 通道；8 路批量 8/8 成功、无 429、墙钟约
+70.494 秒，其中 3 条在 40 秒后重试；双容器 `restarts=0`、日志错误 0、
+records/projects/datasets/migrations 保持 31,564/40/27/25；非集成测试
+173 passed、41 deselected。完整状态与回滚见
+`docs/session_state_2026-12-29_vector_gateway.md`。
 
 ---
 

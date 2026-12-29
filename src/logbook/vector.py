@@ -27,7 +27,8 @@ from .observability import log_event, stage_timer, structured_fields
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT = 12.0
+DEFAULT_TIMEOUT = 40.0
+DEFAULT_CONNECT_TIMEOUT = 5.0
 REAL_SOURCE = "spark_maas"
 FALLBACK_SOURCE = "deterministic_fallback"
 NONE_SOURCE = "none"
@@ -58,6 +59,24 @@ def _env_float(name: str, default: float, minimum: float = 0.0) -> float:
     except (TypeError, ValueError):
         value = default
     return max(minimum, value)
+
+
+def _http_timeout(read_timeout: float) -> httpx.Timeout:
+    """将慢模型所需的读超时与快速失败的网络建连超时分开。"""
+    connect_timeout = min(
+        read_timeout,
+        _env_float(
+            "EMBEDDING_CONNECT_TIMEOUT",
+            DEFAULT_CONNECT_TIMEOUT,
+            minimum=0.01,
+        ),
+    )
+    return httpx.Timeout(
+        read_timeout,
+        connect=connect_timeout,
+        write=min(read_timeout, 15.0),
+        pool=connect_timeout,
+    )
 
 
 class _EmbeddingCooldown:
@@ -336,7 +355,7 @@ async def get_embedding(
         if client is not None:
             result = await _run(client)
         else:
-            async with httpx.AsyncClient(timeout=eff_timeout) as active:
+            async with httpx.AsyncClient(timeout=_http_timeout(eff_timeout)) as active:
                 result = await _run(active)
         if final_embedding is not None:
             return result
@@ -431,7 +450,7 @@ async def get_embeddings_batch(
     deadline = time.monotonic() + batch_budget
     timeout = _env_float("EMBEDDING_TIMEOUT", DEFAULT_TIMEOUT, minimum=0.01)
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=_http_timeout(timeout)) as client:
         async def worker() -> None:
             nonlocal consecutive_failures, abort_reason
             while True:

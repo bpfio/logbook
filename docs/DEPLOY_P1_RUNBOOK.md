@@ -99,7 +99,8 @@ logbook eval --dataset tax_regulation --candidates 50 --min-recall 0.8 --min-mrr
 
 | 变量 | 缺省 | 说明 |
 |---|---|---|
-| `EMBEDDING_TIMEOUT` | 12 | 星火嵌入超时（实测 4~9s，低于 6 会被误判为失败） |
+| `EMBEDDING_TIMEOUT` | 40 | 星火嵌入读超时（慢模型响应曾实测 24~30s，低于该范围会被误判为失败） |
+| `EMBEDDING_CONNECT_TIMEOUT` | 5 | TCP/TLS 建连超时；建连超时、读超时和连接错误按 `EMBEDDING_RETRY_ATTEMPTS` 重试 |
 | `SPARK_API_KEY` | — | 星火嵌入密钥（生产必需） |
 | `RERANK_API_KEY` | — | 精排密钥；**轮换后再写入**，未配置时 `rerank=true` 自动降级保留原序 |
 | `RERANK_MODEL` | `xop3qwen8breranker` | 精排模型 |
