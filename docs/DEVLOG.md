@@ -9,10 +9,11 @@
 
 ---
 
-## 一、任务台账 (117)
+## 一、任务台账 (118)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-DEPLOY-GINFIX-1229 | closed | release | 部署 GIN pending list 清理与 bulk 超时修复镜像 | 本次提交 | QNAP 基于 `logbook:0.9.5-vgw-2186b12` 离线覆盖 src/sql 构建 `logbook:0.9.5-ginfix-00cd3d7`（ID `9f20c57f…`，构建期断言 `BULK_STATEMENT_TIMEOUT=600`、`BULK_TOTAL_TIMEOUT=900`、`clean_gin_pending_lists` 存在）；备份 `compose.yaml.bak_ginfix_20261229_1145` 后切换镜像并双容器 `down/up`；验收 restarts=0、/health 200、ERROR 日志 0、`record_stats` novel_corpus 7787 / 25,275,841、写入测试 0.4 秒成功、`python -m logbook.cli clean-gin` 清 trgm 11 页 / tsv 5 页 / payload 1 页、migrations current 01–25 pending=[]；测试数据 `novel_probe` 已清理；详见 `docs/session_state_2026-12-29_gin_fix.md` |
 | L-GIN-FIX-1229 | closed | fix | 修复 GIN pending list 清理超过 bulk 超时的写入死锁 | 本次提交 | 新增 `Database.clean_gin_pending_lists()` 与 `logbook clean-gin`；`LOGBOOK_BULK_TIMEOUT` 默认 180→600、`LOGBOOK_BULK_TOTAL_TIMEOUT` 300→900；`bulk_executemany()` 超时附 clean-gin 提示；`tool_shell` 空超时兜底补 request_id 排查提示；新增 3 项单测，非集成 **176 passed / 41 deselected**；`docs/AGENT_MEMORY.md` 新增事故 4.4 与坑位条目 |
 | L-STATE-1229F | closed | docs | 保存 2026-12-29 全量会话状态总归档 | 本次提交 | 新增 `docs/session_state_2026-12-29_final.md`：跨主题归档批量导入修复、向量网关调整、服务端镜像部署、MCP 工具无签名变化、精排与百炼嵌入选型、提交链 `388f2fb→53a8b47→d5871c8→2d4f2f9→2186b12→58512b6`、最新只读快照（镜像 `0.9.5-vgw-2186b12`、双容器 restarts=0、/health 200、records/projects/datasets/migrations 31,564/40/27/25、novel_corpus 7,785/7,787、全库缺失向量 9,649 条、novel_corpus 7,785 条全部 pending 且无向量、日志错误 0）、回滚备份、操作教训与待办；同时在两份历史状态文档补充最新权威索引 |
 | L-DEPLOY-VGW-1229 | closed | release | 部署向量超时重试与分阶段超时服务端镜像 | 本次提交 | 在 QNAP 基于 `logbook:0.9.5-bulkfix-53a8b47` 离线覆盖当前 `src/` 构建 `logbook:0.9.5-vgw-2186b12`（镜像 ID `1b2631f402cf`，`vector.py` SHA256 与本地提交一致），备份 Compose 为 `compose.yaml.bak_vgw_20261229_101848` 后设置镜像与 `EMBEDDING_CONNECT_TIMEOUT=5`，执行双容器 `down/up`；验收双容器 running/restarts=0、`/health` 200、运行时超时 read=40/connect=5/write=15/pool=5、真实嵌入 HTTP 200/768 维/1 次尝试/24.7 秒、MCP `record_stats` 成功、records/projects/datasets/migrations/novel_corpus 保持 31,564/40/27/25/7,785、迁移 adopt/applied 为空、日志 ERROR/TRACEBACK/OOM=0 |
