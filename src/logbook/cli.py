@@ -437,6 +437,28 @@ def eval_cmd(project, dataset, golden, candidates, top, aggregate_parent, min_sc
     run_async(_eval())
 
 
+@main.command(name="clean-gin")
+def clean_gin():
+    """清理 shared.records 上 GIN 索引的 pending list（大文本批量入库后运行）。"""
+    async def _clean():
+        await db.connect()
+        try:
+            result = await db.clean_gin_pending_lists()
+            if not result:
+                console.print("[yellow]没有找到可清理的 GIN 索引[/yellow]")
+                return
+            table = Table(title="GIN pending list 清理结果")
+            table.add_column("索引")
+            table.add_column("清理页数", justify="right")
+            for name, pages in result.items():
+                table.add_row(name, str(pages))
+            console.print(table)
+        finally:
+            await db.close()
+
+    run_async(_clean())
+
+
 @main.command()
 def mcp():
     """以 Stdio 模式启动 FastMCP Server。"""

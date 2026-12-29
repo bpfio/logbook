@@ -202,13 +202,35 @@ def recency_factor(year: int | None, query_text: str | None, current_year: int |
         return 1.0
     return 1.0 + RECENCY_BOOST * (1.0 - age / RECENCY_WINDOW_YEARS)
 
-# 批量写入单语句超时: 大 payload/慢磁盘上单条 INSERT 可能远超默认命令超时
-BULK_STATEMENT_TIMEOUT = float(os.getenv("LOGBOOK_BULK_TIMEOUT", "180"))
-BULK_TOTAL_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_BULK_TOTAL_TIMEOUT", "300")))
+# 批量写入单语句超时: 大 payload 或 GIN pending list 清理在慢磁盘上可能耗时数分钟。
+# 2026-12-29 事故: trgm pending list 清理 270s > 原 180s 预算，清理随事务回滚后
+# 每次 INSERT 重复触发，形成永久 180s 超时。默认值已按实测上调。
+BULK_STATEMENT_TIMEOUT = float(os.getenv("LOGBOOK_BULK_TIMEOUT", "600"))
+BULK_TOTAL_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_BULK_TOTAL_TIMEOUT", "900")))
 BULK_MAX_RECORDS = max(1, int(os.getenv("LOGBOOK_BULK_MAX_RECORDS", "1000")))
 BULK_WRITE_CONCURRENCY = max(1, int(os.getenv("LOGBOOK_BULK_WRITE_CONCURRENCY", "1")))
 BULK_QUEUE_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_BULK_QUEUE_TIMEOUT", "60")))
 POOL_ACQUIRE_TIMEOUT = max(1.0, float(os.getenv("LOGBOOK_POOL_ACQUIRE_TIMEOUT", "30")))
+
+# shared.records 上需要维护的 GIN 索引 (pending list 清理对象)
+GIN_MAINTENANCE_INDEXES = (
+    "idx_records_text_trgm",
+    "idx_records_tsv",
+    "idx_records_payload",
+)
+
+
+async def bulk_executemany(conn: asyncpg.Connection, sql: str, params: list[tuple]) -> None:
+    """带可操作提示的 executemany：超时多半来自 GIN pending list 清理。"""
+    try:
+        await conn.executemany(sql, params, timeout=BULK_STATEMENT_TIMEOUT)
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"批量写入语句超过 {BULK_STATEMENT_TIMEOUT:.0f}s 被取消，事务已回滚。"
+            "常见原因是 GIN 索引 pending list 清理（大文本批量入库后）超时；"
+            "请执行 `logbook clean-gin` 清理 pending list，"
+            "或调大 LOGBOOK_BULK_TIMEOUT 后重试。"
+        ) from exc
 
 
 class Database:
@@ -751,6 +773,32 @@ class Database:
                 # 单用户模式 (0.9.0): 不再启用 RLS, 也不再校验可见性策略;
                 # 策略定义仍保留在库中, 需要多用户时可经 sql/ 迁移重新 ENABLE。
             self._datasets_and_records_schema_ensured = True
+
+    async def clean_gin_pending_lists(
+        self, indexes: list[str] | None = None
+    ) -> dict[str, int]:
+        """清理 shared.records 的 GIN 索引 pending list，返回 {索引: 清理页数}。
+
+        大文本批量入库后 pending list 可能积累到分钟级清理量。在下一次普通 INSERT
+        触发清理（并可能被 LOGBOOK_BULK_TIMEOUT 打断回滚）之前先主动清掉。
+        """
+        await self.connect()
+        targets = [name.split(".")[-1] for name in (indexes or GIN_MAINTENANCE_INDEXES)]
+        cleaned: dict[str, int] = {}
+        async with self._write_gate():
+            async with self._data_connection() as (conn, _pool_wait_ms):
+                for name in targets:
+                    qualified = name if "." in name else f"shared.{name}"
+                    exists = await conn.fetchval(
+                        "SELECT to_regclass($1) IS NOT NULL", qualified
+                    )
+                    if not exists:
+                        continue
+                    pages = await conn.fetchval(
+                        "SELECT gin_clean_pending_list($1::regclass)", qualified
+                    )
+                    cleaned[qualified] = int(pages or 0)
+        return cleaned
 
     async def upsert_dataset(self, dataset: Dataset) -> dict:
         """注册或更新数据集元数据规范 (幂等)。"""
@@ -1527,23 +1575,11 @@ class Database:
                         new_keys.add((r.dataset_code, r.doc_no))
 
                 if insert_params:
-                    await conn.executemany(
-                        insert_sql,
-                        insert_params,
-                        timeout=BULK_STATEMENT_TIMEOUT,
-                    )
+                    await bulk_executemany(conn, insert_sql, insert_params)
                 if update_params:
-                    await conn.executemany(
-                        update_sql,
-                        update_params,
-                        timeout=BULK_STATEMENT_TIMEOUT,
-                    )
+                    await bulk_executemany(conn, update_sql, update_params)
                 if vector_update_params:
-                    await conn.executemany(
-                        vector_update_sql,
-                        vector_update_params,
-                        timeout=BULK_STATEMENT_TIMEOUT,
-                    )
+                    await bulk_executemany(conn, vector_update_sql, vector_update_params)
                 if operation_started.ms() / 1000 > BULK_TOTAL_TIMEOUT:
                     raise TimeoutError(
                         f"批量写入超过整批预算 {BULK_TOTAL_TIMEOUT:.1f}s，事务已回滚。"

@@ -11,6 +11,7 @@
 - `strict_embedding` 模式，以及向量批次并发、连续失败阈值和总时间预算配置。
 - 迁移 25：`record_hash`、`embedding_text_hash`、`embedding_status` 与缺失向量部分索引。
 - 可重复的隔离数据库批量写入基准 `scripts/benchmark_bulk_write.py`。
+- `logbook clean-gin` 命令与 `Database.clean_gin_pending_lists()`：清理 `shared.records` 上 trgm / tsv / payload 三个 GIN 索引的 pending list。大文本语料批量入库后应先执行，避免下一次普通 INSERT 触发分钟级清理而被超时打断。
 
 ### Changed
 - 批量向量化改为共享 HTTP 客户端、受限并发、Retry-After、抖动、共享冷却和熔断。
@@ -18,6 +19,8 @@
 - 批量新增、更新和仅向量更新改为 `executemany()`，并增加事实键锁、批次数和整批预算。
 - 批量写入增加默认单写者队列、写队列超时和连接池获取超时，避免并发导入占满 3 个连接后拖慢只读请求并无限等待。
 - 相同内容重复导入跳过向量请求和无效写入；正文变化且无新向量时清空旧向量并标记待更新。
+- `LOGBOOK_BULK_TIMEOUT` 默认 180 → 600 秒，`LOGBOOK_BULK_TOTAL_TIMEOUT` 默认 300 → 900 秒。实测 trgm GIN pending list 清理需要 270 秒，原 180 秒预算会让清理随事务回滚并反复超时。
+- `bulk_executemany()` 的 `TimeoutError` 附带可操作提示（先 `logbook clean-gin` 或调大 `LOGBOOK_BULK_TIMEOUT`），MCP `tool_shell` 的空超时兜底也补充 request_id / stage_timings 排查提示。
 
 ### Fixed
 - 向量化失败不再以无提示的完整成功返回。

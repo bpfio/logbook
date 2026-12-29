@@ -130,9 +130,14 @@ def tool_shell(fn):
         except asyncpg.PostgresError as e:
             return pg_tool_error(e, tool=fn.__name__)
         except TimeoutError as e:
+            detail = str(e) or (
+                f"[{fn.__name__}] 操作超时（未附带阶段信息）。"
+                "如为批量写入，请查看服务日志 bulk_upsert.failed 的 request_id / stage_timings，"
+                "并执行 logbook clean-gin 清理 GIN pending list 后重试。"
+            )
             return tool_error(
                 "TIMEOUT",
-                str(e) or f"[{fn.__name__}] 操作超时",
+                detail,
                 tool=fn.__name__,
             )
         except Exception as e:

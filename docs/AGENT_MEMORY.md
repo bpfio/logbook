@@ -69,6 +69,15 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
   `compose.yaml.example` 同步 512M，保持 SSOT；commit `2aacf29`，检查点 `CHK-20261125-OOM-HEAL`。
 - 铁律：**app 发生 OOM 重启后，必须双容器协同重建（down/up），只 `up -d` 或只重启 app 会留下 netns 脱节。**
 
+### 4.4 2026-12-29：GIN pending list 清理超过超时预算，批量写入永久 180 秒超时
+
+- 触发：`novel_corpus` 7785 条、约 25MB 正文入库后，`idx_records_text_trgm` 涨到 523MB、`idx_records_tsv` 322MB（表本体 37MB）。
+- 表现：`records_bulk_upsert` 与 `record_upsert` 全部在 180.1 秒返回 `TIMEOUT 操作超时`；`record_stats` / `record_query` 亚秒正常。
+- 根因：INSERT 命中 `gin_pending_list_limit=4MB` 触发 GIN pending list 清理，trgm 清理实测 270 秒 > `LOGBOOK_BULK_TIMEOUT=180`，语句被取消、清理随事务回滚，下一条 INSERT 再次触发，形成死循环。`pg_stat_activity` 显示 `active / IO / DataFileRead`，`pg_locks` 无未授予锁（不是锁等待）。
+- 处置：手工 `SELECT gin_clean_pending_list('shared.idx_records_text_trgm')`（867 页 / 270 秒）、tsv（22 页 / 28 秒）、payload（75 页 / 0.78 秒），随后写入 1.2 秒恢复，补齐 2 条语料至 7787/7787。
+- 代码侧：`LOGBOOK_BULK_TIMEOUT` 默认 180→600、`LOGBOOK_BULK_TOTAL_TIMEOUT` 300→900，新增 `logbook clean-gin` / `Database.clean_gin_pending_lists()`，bulk 超时错误带清理提示。
+- 铁律：**大文本入库结束后先跑 `logbook clean-gin`。写卡先看 `pg_stat_activity.wait_event`：`IO/DataFileRead` 是索引维护，`Lock/*` 才是锁等待，两条排查路线完全不同。**
+
 ## 五、agy 踩过并纠正的误判（排障时先排除）
 
 1. 22 端口由 AsyncSSH 应答不是入侵或故障，是容器设计；该容器本就不装 OpenSSH。
@@ -124,6 +133,7 @@ agy 在 2026-10-07 逆向分析了 `bpfio/brix` 的单文件 `docs/DEVLOG.md`，
 | trgm 索引探针假红灯 | 连接 `search_path="$user", public`，`to_regclass('idx_records_text_trgm')` 返回 NULL | 用 schema 限定名 `shared.idx_records_text_trgm`；同理 `pg_relation_size()` 也要带 schema |
 | postgres 内存上限 | 0.9.2 及以前 128M，trigram(95MB)+HNSW(85MB) 会互相挤掉缓存 | 0.9.3 起 256M（`compose.yaml` 与生产同步）；实测稳态 84MiB/256MiB |
 | 中文整句/简称检索 | 用户说"税收征管法"，库里是"中华人民共和国税收征收管理法"，两者不共享前缀；正文引用该法的公告反而字面全中，字符重叠无法区分"法律本体"与"引用文件" | 0.9.4 已修（DEV-2026-12-04-16）：`db.law_name_variants()` 归一简称 → `title` 通道按 `doc_no` **前缀** 命中（复用 text_pattern_ops 索引，权重 2.5）。**字符 n-gram 覆盖度方案实测 recall 0.8846→0.7308，已否决删除，别再试**；`%名称%` 全表写法 520ms，必须用前缀 |
+| GIN pending list 清理超过 bulk 超时 | 25MB 文本入库后 trgm GIN 523MB、tsv 322MB；INSERT 触发 pending list 清理 270s，超过 `LOGBOOK_BULK_TIMEOUT=180`，清理回滚、下一条 INSERT 再触发，写入永远 180s 超时；只读正常容易误判为锁 | 2026-12-29 已修：`logbook clean-gin`（`Database.clean_gin_pending_lists()`）主动清 pending list，bulk 超时默认 600s、总预算 900s；大文本批量入库后必须执行。**判断先看 `pg_stat_activity.wait_event`，不要只看有没有锁** |
 
 ## 八、工程纪律（agy 的稳定实践，建议沿用）
 
