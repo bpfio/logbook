@@ -61,8 +61,14 @@
 - 新增 88 张书籍卡片为 candidate，基于元数据、语料抽样与通行文学史认识，未逐章校读。
 - 素材卡片为启发式抽取，未做人工质检。
 
-## 临时脚本
+## 复现脚本存档
 
-- `/tmp/novel_backfill/expansion_material.py`
-- `/tmp/novel_backfill/upload_cards.py`
-- `/tmp/novel_backfill/knowledge_expand.py`
+已从 `/tmp/novel_backfill/` 转存到本地语料目录
+`/home/yupeng/novel/novels_txt/backfill_20261230/`：
+
+- `expansion_material.py`
+- `upload_cards.py`
+- `knowledge_expand.py`
+- 配套数据：`book_meta.json`、`card_tasks.json`、`expansion_cards.json`、`upload_progress.json`、`knowledge_records.json`
+
+本次会话状态收尾检查点：`NC-20261230-CP15`。
