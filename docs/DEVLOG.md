@@ -13,6 +13,7 @@
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-MATERIAL-1230 | closed | feat | novel_knowledge 补向量 + novel_material 素材卡片层 | 本次提交 | `novel_knowledge` 30 条补齐 768 维向量（30/30 ready，3.8 秒）；新增数据集 `novel_material`：从 `novel_corpus` 11399 条按 heuristic_v1 抽取 3987 张卡片（43 部、726,445 字），8 类标签（环境/氛围/神态/动作/心理/冲突/意象/对白），`source_doc_no` 可回查原文；向量 3987/3987 ready；脚本 `novel-craft/scripts/extract_material_cards.py`，文档 `novel-craft/references/material_library.md`；语义检索与 payload_filter 验收通过 |
 | L-STATE-1230 | closed | docs | 保存 2026-12-30 会话状态总归档 | 本次提交 | 新增 `docs/session_state_2026-12-30.md`：汇总 43 部 11399 条语料、向量 11399 ready、Postgres 内存调优、第二批 21 本入库；提交链 `09beabc→759dfa5→e99786f`（logbook）、`a0997ce→45bfb03→5f95bc7→e90d2a4`（novel-craft）；检查点 `NC-20261230-CP10` |
 | L-CORPUS-1229B | closed | data | 第二批 21 部作品入库并补齐向量 | 本次提交 | `/srv/ftp/novel-upload/incoming` 42 文件（41 书 + 1 exe，20 本重复跳过）；新增 BOOK_SPECS 21 条与 9 个切章模式；NC-B23~NC-B43 共 3612 条入库，`novel_corpus` 7787→11399 条 / 36,970,259 字符 / 43 部；3612 条向量补齐，11399 ready / 0 failed；语义检索命中资治通鉴赤壁段 0.6827；见 `docs/session_state_2026-12-29_corpus_batch2.md` |
 | L-EMBED-1229 | closed | fix | 补齐 novel_corpus 7787 条向量并调优 Postgres 内存 | 本次提交 | 讯飞 Qwen3-Embedding-8B 768 维，8 并发 batch 24；生产镜像缺 `scripts/embed_chunks.py` 用 docker cp 补；postgres 内存 256M→2G、shared_buffers 1GB、effective_cache_size 3GB、work_mem 32MB、maintenance_work_mem 256MB、checkpoint_timeout 15min（备份 `compose.yaml.bak_nc_embed_mem_20261229_1235`），批次 6-9 分钟→48-140 秒；最终 7787 ready；见 `docs/session_state_2026-12-29_embedding_backfill.md` |
