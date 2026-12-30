@@ -56,9 +56,10 @@
   - “The earth on which we live is a spinning globe”命中 `NC-B77-C0001-P01`
 - 已剥离的《山海经》现代译文特征词无有效记录返回。
 
-## 五、本地产物
+## 五、本地产物与备份
 
-全文不进入 GitHub，保留在工作区：
+原始资料和转换中间产物保留在工作区；Markdown 全文另备份到私有 GitHub 仓库
+`bpfio/novel-craft/corpus/markdown/`：
 
 - `novels_txt/expansion_20261230/`
 - `novels_txt/normalized_txt/NC-B44__*.txt` 至 `NC-B110__*.txt`
@@ -66,6 +67,7 @@
 - `novels_txt/expansion_20261230/converted/conversion_manifest.json`
 - `novels_txt/expansion_20261230/converted/logbook_ingest_manifest.json`
 - `novels_txt/expansion_20261230/converted/units/`
+- `novel-craft/corpus/markdown/`（110 份 Markdown，195,882,896 字节）
 
 ## 六、尚未覆盖
 
@@ -77,6 +79,9 @@
 
 - novel-craft 文档提交：`7eb9e676a62432ebbb23970f2bce0113b2dc3611`
 - logbook 文档提交：`d97afbeb1d53dee3fb29ea89105103750b92d403`
+- novel-craft Markdown 备份提交：`c42dd6c8adfedffadd03f0a76fd911ec06b6f906`
 - 任务记录：`NC-20261230-TASK07`，状态 `closed`
+- 备份任务：`NC-20261230-TASK08`，状态 `closed`
 - 开发记录：`nc-20261230-devlog-02`，状态 `verified`
-- 会话检查点：`NC-20261230-CP12`，状态 `recorded`
+- 备份开发记录：`nc-20261230-devlog-03`，状态 `verified`
+- 会话检查点：`NC-20261230-CP12`、`NC-20261230-CP13`，状态 `recorded`

@@ -7,6 +7,7 @@
 > 67 部公开领域作品。当前有效语料为 110 部、26,784 条记录、
 > 118,604,302 字符，另有 12 条旧版本分片为 `cancelled`。最新状态见
 > [语料扩充与入库状态](session_state_2026-12-30_corpus_expansion.md)。
+> 110 份完整 Markdown 已备份到私有 `bpfio/novel-craft/corpus/markdown/`。
 
 ## 一、总览
 
