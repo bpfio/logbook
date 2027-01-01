@@ -25,6 +25,21 @@ payload 保存 work、work_title、technique_id、technique_name、mechanism、u
 
 向量检索验收：`外交辞令 劝说 对方 逐层换位 得失` 首条命中 `zuozhuan-dialogue-persuasion`，得分 0.6525；`借自然物象写品格并收束到行动` 首条命中 `zhouyi-image-action`，得分 0.5482。
 
+## 归并到 novel_knowledge
+
+按“归并到现有数据集”的要求，54 条技法已改写为 `novel_knowledge` 的核对记录，编号 `KN-0065` 至 `KN-0118`，`category=古文技法`。
+
+| 项 | 内容 |
+|---|---|
+| 数据集 | `novel_knowledge`，由 64 条增至 118 条 |
+| 记录 | 54 条，claim_id 与 doc_no 同号 |
+| 字段 | statement 写机制与写法，quote 取首条逐字例证，notes 写适用场景、练习、中心目标与出处，tags 带作品、技法 id 与技法名 |
+| 向量 | 54/54 embedded，`aliyun_maas`，768 维，失败 0 |
+| 旧副本 | `classical_prose` 54 条置为 `cancelled`，`merged_into` 指向对应 `novel_knowledge:KN-xxxx` |
+| 数据集说明 | 两个数据集 description 均补归并说明，原 field_schema 与 json_schema 不变 |
+
+检索验收：`外交辞令 劝说 对方 逐层换位 得失` 在 `novel_knowledge` 首条命中 `KN-0107`（0.6567）；`观象取则 天行健 君子以自强不息` 首条命中 `KN-0097`（0.7124）；指定 `classical_prose` 数据集检索返回 0 条。
+
 ## 校验与评测
 
 - `python3 scripts/build_classical_prose_analysis.py`：12 works / 12 deep cards / 54 techniques / 62 verified examples
@@ -60,8 +75,8 @@ payload 保存 work、work_title、technique_id、technique_name、mechanism、u
 1. `python3 scripts/build_classical_prose_analysis.py`
 2. `python3 scripts/validate_classics_distillation.py --source-records /home/yupeng/novel/gushiwen_data/records.jsonl --shijing-markdown /home/yupeng/novel/novels_txt/markdown/诗经.md`
 3. `python3 scripts/sync_classical_prose_logbook.py`
-4. 检索时使用 logbook 的 `classical_prose` 数据集
+4. 检索经典技法用 `novel_knowledge` 的 `category=古文技法` 记录（`KN-0065` 至 `KN-0118`）；`classical_prose` 仅作 cancelled 留档
 
 ## 会话终态
 
-本轮会话全部成果已落盘、入库并推送。小说工坊提交 `6d4f16d`、`82edfcc`，本仓库提交 `61d5654` 及随后的终态提交。logbook 会话检查点为 `NC-20270101-CP16`，收尾检查点为 `NC-20270101-CP17`。长期目标处于 paused，未完成事项见上文。
+本轮会话全部成果已落盘、入库并推送。小说工坊提交 `6d4f16d`、`82edfcc`，本仓库提交 `61d5654` 及随后的终态提交。logbook 会话检查点为 `NC-20270101-CP16`，收尾检查点为 `NC-20270101-CP17`，归并后新增 `NC-20270101-CP18`。长期目标处于 paused，未完成事项见上文。
