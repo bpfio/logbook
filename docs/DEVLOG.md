@@ -9,10 +9,12 @@
 
 ---
 
-## 一、任务台账 (120)
+## 一、任务台账 (136)
 
 | ID | 状态 | 类型 | 标题 | commit | 备注 |
 |---|---|---|---|---|---|
+| L-EMBED-ALIYUN-0101 | closed | feat | 切换阿里云 MaaS 向量模型并完成全量目标范围重嵌入 | `7822335` | embedding 来源可配置，请求显式发送 `dimensions=768`，向量文本哈希纳入模型名与维度；新增同步与 Batch File 重嵌入脚本；116,451 条正式请求分 12 个批次全部成功，实际输入 101,857,607 tokens，0 失败；生产有效记录 119,013 条、已有向量 117,207 条，古诗文网 57,802/57,802 全部有新模型向量；详见 `docs/session_state_2027-01-01.md` |
+| L-STATE-0101 | closed | docs | 保存 2027-01-01 模型切换、重嵌入与古文语料会话状态 | 本次提交 | 新增 `docs/session_state_2027-01-01.md`，记录模型身份哈希、Batch File 数据、数据库覆盖边界、生产镜像与索引验收、测试例外和未决事项；同步日志台账并保留旧镜像作为服务回滚入口 |
 | L-MD-BACKUP-1230 | closed | data | 110 份小说 Markdown 备份到私有 GitHub 仓库 | `c42dd6c` | 将本地 `novels_txt/markdown/` 的 110 份全文 Markdown（195,882,896 字节）复制到私有 `bpfio/novel-craft/corpus/markdown/`，逐文件 SHA-256 核对一致并推送；补充 `corpus/README.md`，同步修改“全文不入 GitHub”等策略说明；最新收尾检查点 `NC-20261230-CP13` |
 | L-CORPUS-EXPANSION-1230 | closed | data | 新增 67 部古典、外国历史与外国文学语料并入库向量化 | `d97afbe` | 新增 67 部（NC-B44 至 NC-B110），79 个源文件、4,081 个章节单元、15,385 条有效记录；`novel_corpus` 现有 110 部、26,784 条有效记录、118,604,302 字符；新增记录向量全部完成；《山海经》清理现代译文并取消 12 条旧分片；《周易》《山海经》《世界史纲》语义检索验收通过；全文留在本地，状态见 `docs/session_state_2026-12-30_corpus_expansion.md` |
 | L-MATERIAL-1230 | closed | feat | novel_knowledge 补向量 + novel_material 素材卡片层 | 本次提交 | `novel_knowledge` 30 条补齐 768 维向量（30/30 ready，3.8 秒）；新增数据集 `novel_material`：从 `novel_corpus` 11399 条按 heuristic_v1 抽取 3987 张卡片（43 部、726,445 字），8 类标签（环境/氛围/神态/动作/心理/冲突/意象/对白），`source_doc_no` 可回查原文；向量 3987/3987 ready；脚本 `novel-craft/scripts/extract_material_cards.py`，文档 `novel-craft/references/material_library.md`；语义检索与 payload_filter 验收通过 |
