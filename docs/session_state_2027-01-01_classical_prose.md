@@ -61,3 +61,7 @@ payload 保存 work、work_title、technique_id、technique_name、mechanism、u
 2. `python3 scripts/validate_classics_distillation.py --source-records /home/yupeng/novel/gushiwen_data/records.jsonl --shijing-markdown /home/yupeng/novel/novels_txt/markdown/诗经.md`
 3. `python3 scripts/sync_classical_prose_logbook.py`
 4. 检索时使用 logbook 的 `classical_prose` 数据集
+
+## 会话终态
+
+本轮会话全部成果已落盘、入库并推送。小说工坊提交 `6d4f16d`、`82edfcc`，本仓库提交 `61d5654` 及随后的终态提交。logbook 会话检查点为 `NC-20270101-CP16`，收尾检查点为 `NC-20270101-CP17`。长期目标处于 paused，未完成事项见上文。
