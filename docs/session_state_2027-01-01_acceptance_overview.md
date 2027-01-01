@@ -19,6 +19,8 @@
 
 另有回归集 final-v3（12 题）、新制文集 dual-selection（6 题）、double_blind 31 条规则全部 validated。
 
+逐批的晋升记录（题号、过线维度、评审员、证据、失败边界）见 novel-craft `evaluation/classical_prose_learning/VALIDATED.md`。
+
 ## 未通过（最佳版本与主要数字）
 
 - ext3-v2：+0.188，最高 +0.250；ext4-v2：+0.049；ext5-v2：+0.284（最高维度 +0.438）；ext5-v3 弃用
