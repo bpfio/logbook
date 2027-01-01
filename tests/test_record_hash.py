@@ -32,3 +32,21 @@ def test_embedding_text_hash_normalizes_surrounding_whitespace():
     assert first == second
     assert first != third
     assert embedding_text_hash("   ") is None
+
+
+def test_embedding_text_hash_changes_when_model_changes(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "model-a")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+    first = embedding_text_hash("同一段正文")
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "model-b")
+    second = embedding_text_hash("同一段正文")
+    assert first != second
+
+
+def test_embedding_text_hash_changes_when_dimension_changes(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "model-a")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+    first = embedding_text_hash("同一段正文")
+    monkeypatch.setenv("EMBEDDING_DIM", "1024")
+    second = embedding_text_hash("同一段正文")
+    assert first != second

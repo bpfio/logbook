@@ -8,6 +8,7 @@
 
 import hashlib
 import json
+import os
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -150,12 +151,18 @@ def extract_record_embed_text(record: Any) -> str:
 
 
 def embedding_text_hash(text: str | None) -> str | None:
-    """为真正送入嵌入模型的文本生成稳定哈希。"""
+    """为送入嵌入模型的文本生成包含模型身份的稳定哈希。
+
+    模型或目标维度改变后，同一正文必须重新嵌入。
+    """
 
     normalized = " ".join(str(text or "").split())
     if not normalized:
         return None
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    model = os.getenv("EMBEDDING_MODEL_NAME", "xop3qwen8bembedding").strip()
+    dimension = os.getenv("EMBEDDING_DIM", "768").strip()
+    identity = f"{model}:{dimension}:{normalized}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def record_content_hash(record: Any) -> str:

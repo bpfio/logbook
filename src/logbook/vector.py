@@ -1,8 +1,8 @@
-"""Logbook 向量嵌入接口与双引擎降级网关
+"""Logbook 向量嵌入接口与降级网关
 
 设计准则:
 - 维度: 768 维 (与 pgvector DDL 100% 对齐)
-- 主通道: 讯飞星火 MaaS API
+- 主通道: 可配置的 OpenAI-compatible embeddings API
 - 安全降级: 调用失败默认返回 None，上层平滑降级至 PostgreSQL tsvector 全文检索；
   确定性哈希伪向量必须显式设置 LOGBOOK_ALLOW_PSEUDO_VECTOR=1 才启用（仅供离线测试），
   严禁在生产环境把伪向量写入索引或参与语义召回。
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 40.0
 DEFAULT_CONNECT_TIMEOUT = 5.0
-REAL_SOURCE = "spark_maas"
+REAL_SOURCE = os.getenv("EMBEDDING_SOURCE_NAME", "spark_maas").strip() or "spark_maas"
 FALLBACK_SOURCE = "deterministic_fallback"
 NONE_SOURCE = "none"
 
@@ -135,7 +135,7 @@ def _percentile(values: list[int], percentile: float) -> int:
 
 
 def is_semantic_embedding(result: EmbeddingResult | None) -> bool:
-    """仅 spark_maas 结果可用于语义检索与向量入库，伪向量/空向量一律拒绝。"""
+    """仅真实 embedding API 结果可用于检索与入库，伪向量/空向量一律拒绝。"""
     return bool(result and result.source == REAL_SOURCE and result.embedding)
 
 
@@ -248,6 +248,13 @@ async def get_embedding(
         backoff = _env_float("EMBEDDING_RETRY_BACKOFF", 0.4)
         backoff_cap = _env_float("EMBEDDING_RETRY_BACKOFF_MAX", 30.0)
         payload = {"input": [text], "model": model}
+        if os.getenv("EMBEDDING_SEND_DIMENSIONS", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            payload["dimensions"] = target_dim
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

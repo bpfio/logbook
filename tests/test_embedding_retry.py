@@ -27,6 +27,22 @@ def _patch_client(monkeypatch, handler):
 
 
 @pytest.mark.asyncio
+async def test_sends_requested_dimension_when_enabled(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_API_KEY", "dummy")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+    monkeypatch.setenv("EMBEDDING_SEND_DIMENSIONS", "1")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = __import__("json").loads(request.content)
+        assert payload["dimensions"] == 768
+        return httpx.Response(200, json={"data": [{"embedding": [0.1] * 768}]})
+
+    _patch_client(monkeypatch, handler)
+    result = await vec.get_embedding("维度约束测试", use_cache=False)
+    assert vec.is_semantic_embedding(result)
+
+
+@pytest.mark.asyncio
 async def test_retries_on_502_then_succeeds(monkeypatch):
     monkeypatch.setenv("EMBEDDING_API_KEY", "dummy")
     monkeypatch.setenv("EMBEDDING_RETRY_ATTEMPTS", "2")

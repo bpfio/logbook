@@ -6,6 +6,7 @@
 ## [Unreleased]
 
 ### Added
+- 支持 OpenAI-compatible embedding 的 768 维显式请求参数，并新增 `scripts/reembed_batch_file.py`，通过 Batch File 批量回填向量。
 - 结构化 JSON 日志、请求 ID、批量写入阶段耗时、向量重试/限流/熔断事件和敏感字段脱敏。
 - `records_bulk_upsert` 返回向量完整性、复用数、跳过数、失败原因、阶段计时和数据库阶段明细。
 - `strict_embedding` 模式，以及向量批次并发、连续失败阈值和总时间预算配置。
@@ -14,6 +15,8 @@
 - `logbook clean-gin` 命令与 `Database.clean_gin_pending_lists()`：清理 `shared.records` 上 trgm / tsv / payload 三个 GIN 索引的 pending list。大文本语料批量入库后应先执行，避免下一次普通 INSERT 触发分钟级清理而被超时打断。
 
 ### Changed
+- 嵌入文本哈希纳入模型名与维度，切换 embedding 模型时自动避免复用旧向量。
+- QNAP 部署模板切换到 `qwen3.7-text-embedding-flash` 的阿里云 MaaS 兼容入口，并补充 PostgreSQL `shm_size` 以支持 HNSW 重建。
 - 批量向量化改为共享 HTTP 客户端、受限并发、Retry-After、抖动、共享冷却和熔断。
 - 在线与离线入口统一嵌入文本提取和错误分类，旧 `backfill_embeddings.py` 收敛为兼容入口。
 - 批量新增、更新和仅向量更新改为 `executemany()`，并增加事实键锁、批次数和整批预算。
