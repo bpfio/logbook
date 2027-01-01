@@ -47,4 +47,4 @@
 ## 当前仓库指针（2027-01-01 结束时）
 
 - novel-craft main：`f1dc7b5`（advanced v4 validated），前一个完成提交 `9074e56`（ext14 v3）
-- logbook main：`c0e07f3`（本总览的更新提交）
+- logbook main：`bd5b3da`（本总览最终修正）
